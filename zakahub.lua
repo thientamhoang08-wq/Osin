@@ -1,6 +1,6 @@
 --[[
 ============================================================
- ZakaHub VI  v5.1 (bản rà soát/sửa lỗi từ v5.0)
+ ZakaHub VI  v5.0
  - Gộp: UI tiếng Việt + auto quest + auto boss + auto săn biển
  - Không obfuscate, đọc được từng dòng
  - CHƯA kiểm thử trên Roblox thật (test bằng giả lập API Roblox)
@@ -15,12 +15,8 @@ local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local RS = game:GetService("ReplicatedStorage")
 
-if not game:IsLoaded() then game.Loaded:Wait() end
 local P = Players.LocalPlayer
-while not P do
-	task.wait(0.2)
-	P = Players.LocalPlayer
-end
+assert(P, "Hãy vào game trước rồi mới chạy script.")
 
 local env = _G
 if type(getgenv) == "function" then
@@ -65,10 +61,6 @@ local espObjects = {}
 local lootIndex = { Fruit = {}, Chest = {}, Egg = {} }
 local learnedQuests = {}
 local savedPosition = nil
-local refreshQuestLabel = nil -- gán ở phần giao diện
-local hookInstalled = false
-local suppressLearn = 0
-local questBusy = false
 local hookRestore = nil
 
 local function connect(signal, tag, fn)
@@ -160,9 +152,7 @@ end
 local function teleportTo(position)
 	local r = getRoot()
 	if not r or not position then return false end
-	r.AssemblyLinearVelocity = Vector3.zero
-	r.AssemblyAngularVelocity = Vector3.zero
-	r.CFrame = CFrame.new(position) * (r.CFrame - r.CFrame.Position)
+	r.CFrame = CFrame.new(position)
 	return true
 end
 
@@ -171,11 +161,7 @@ local function goNear(part, height)
 	if not r or not part then return false end
 	local target = part.Position
 	local offset = height or S.V.Height
-	local dest = target + Vector3.new(0, offset, 0)
-	r.AssemblyLinearVelocity = Vector3.zero
-	r.AssemblyAngularVelocity = Vector3.zero
-	-- giữ nguyên hướng nhân vật, không snap về hướng mặc định
-	r.CFrame = CFrame.new(dest) * (r.CFrame - r.CFrame.Position)
+	r.CFrame = CFrame.new(target + Vector3.new(0, offset, 0))
 	return true
 end
 
@@ -196,38 +182,13 @@ local function currentTool()
 	return c:FindFirstChildOfClass("Tool")
 end
 
-local function ensureTool()
-	local tool = currentTool()
-	if tool then return tool end
-	local char = getChar()
-	local backpack = P:FindFirstChildOfClass("Backpack")
-	if not char or not backpack then return nil end
-	local fallback = nil
-	for _, item in ipairs(backpack:GetChildren()) do
-		if item:IsA("Tool") then
-			fallback = fallback or item
-			local tip = string.lower(item.ToolTip or "")
-			if tip == "melee" or tip == "sword" or string.lower(item.Name) == "combat" then
-				fallback = item
-				break
-			end
-		end
-	end
-	if fallback then
-		pcall(function() fallback.Parent = char end)
-		return currentTool() or fallback
-	end
-	return nil
-end
-
 local function attackOnce()
-	local tool = ensureTool()
-	if not tool then return false, "chưa cầm vũ khí (Backpack cũng không có Tool)" end
-	local ok, err = pcall(function()
+	local tool = currentTool()
+	if not tool then return false, "chưa cầm vũ khí" end
+	local ok = pcall(function()
 		tool:Activate()
 	end)
-	if not ok then return false, tostring(err) end
-	return true
+	return ok
 end
 
 --==========================================================
@@ -241,20 +202,15 @@ end
 local function getComm()
 	local remotes = getRemotes()
 	if not remotes then return end
-	local comm = remotes:FindFirstChild("CommF_")
-	if comm and comm:IsA("RemoteFunction") then return comm end
-	return nil
+	return remotes:FindFirstChild("CommF_") or remotes:FindFirstChild("CommE_")
 end
 
 local function fireComm(...)
 	local comm = getComm()
 	if not comm then return false, "không thấy CommF_ trong ReplicatedStorage" end
-	local first = select(1, ...)
-	if first == "StartQuest" then suppressLearn = suppressLearn + 1 end
 	local ok, result = pcall(function(...)
 		return comm:InvokeServer(...)
 	end, ...)
-	if first == "StartQuest" then suppressLearn = math.max(0, suppressLearn - 1) end
 	return ok, result
 end
 
@@ -371,10 +327,10 @@ local function collectUnits()
 	return units
 end
 
-local function nearestMatching(predicate, range)
+local function nearestMatching(predicate)
 	local myPos = rootPosition()
 	if not myPos then return end
-	local best, bestDistance = nil, range or S.V.Range
+	local best, bestDistance = nil, S.V.Range
 	for _, unit in ipairs(collectUnits()) do
 		if predicate(unit) then
 			local part = partOf(unit)
@@ -389,12 +345,12 @@ local function nearestMatching(predicate, range)
 	return best, bestDistance
 end
 
-local function nearestEnemy(filter, range)
+local function nearestEnemy(filter)
 	local list = (filter and #filter > 0) and filter or nil
 	return nearestMatching(function(unit)
 		if not list then return true end
 		return nameMatches(unit.Name, list)
-	end, range)
+	end)
 end
 
 local function nearestBoss()
@@ -458,7 +414,6 @@ local function buildEsp(unit, color, label)
 		billboard.Size = UDim2.new(0, 170, 0, 28)
 		billboard.StudsOffset = Vector3.new(0, 3, 0)
 		billboard.AlwaysOnTop = true
-		billboard.Adornee = part
 		local text = Instance.new("TextLabel")
 		text.Size = UDim2.new(1, 0, 1, 0)
 		text.BackgroundTransparency = 1
@@ -536,11 +491,11 @@ local function espTargets()
 
 	-- giới hạn 40 mục gần nhất để không lag
 	if myPos and #targets > 40 then
-		for _, item in ipairs(targets) do
-			local part = partOf(item.unit)
-			item.dist = part and distance(myPos, part.Position) or math.huge
-		end
-		table.sort(targets, function(a, b) return a.dist < b.dist end)
+		table.sort(targets, function(a, b)
+			local pa, pb = partOf(a.unit), partOf(b.unit)
+			if not pa or not pb then return false end
+			return distance(myPos, pa.Position) < distance(myPos, pb.Position)
+		end)
 		while #targets > 40 do table.remove(targets) end
 	end
 
@@ -614,19 +569,9 @@ end
 
 local original = { speed = nil, jump = nil, lighting = nil, collisions = {} }
 
-local EXCLUSIVE = { Farm = true, BossFarm = true, SeaHunt = true, QuestLoop = true, Chest = true, Fruit = true, Egg = true }
-
 local function setFlag(key, value)
 	if S.F[key] == value then return end
 	S.F[key] = value
-	if value and EXCLUSIVE[key] then
-		for other in pairs(EXCLUSIVE) do
-			if other ~= key and S.F[other] then
-				S.F[other] = false
-				if other == "QuestLoop" then S.quest.phase = "idle" end
-			end
-		end
-	end
 
 	if key == "Noclip" and not value then
 		local char = getChar()
@@ -652,16 +597,15 @@ end
 local function updateMovement()
 	local hum = getHum()
 	if not hum then return end
-	if original.speed == nil and hum.WalkSpeed > 0 then original.speed = hum.WalkSpeed end
+	if original.speed == nil then original.speed = hum.WalkSpeed end
 	if original.jump == nil then original.jump = hum.UseJumpPower and hum.JumpPower or hum.JumpHeight end
-	if not original.speed then return end
 
 	hum.WalkSpeed = S.F.Speed and S.V.Speed or original.speed
+	local jumpValue = S.F.Jump and S.V.Jump or original.jump
 	if hum.UseJumpPower then
-		hum.JumpPower = S.F.Jump and S.V.Jump or original.jump
+		hum.JumpPower = jumpValue
 	else
-		-- JumpHeight tính bằng stud, không dùng thẳng số JumpPower (95)
-		hum.JumpHeight = S.F.Jump and math.min(S.V.Jump, 50) or original.jump
+		hum.JumpHeight = jumpValue
 	end
 end
 
@@ -757,7 +701,6 @@ end
 
 local function seaStep()
 	local target = nearestSea()
-	farmTarget = target
 	if not target then return end
 	local part = partOf(target)
 	if part then
@@ -772,7 +715,7 @@ local function lootStep()
 			local target = nearestLoot(kind)
 			local part = partOf(target)
 			if part then
-				goNear(part, 1)
+				goNear(part, 3)
 			end
 		end
 	end
@@ -848,14 +791,6 @@ local function goToNpc(entry)
 	end
 end
 
-local function questGuiVisible()
-	local ok, visible = pcall(function()
-		return P.PlayerGui.Main.Quest.Visible
-	end)
-	if ok then return visible end
-	return nil -- không đọc được GUI
-end
-
 local function startQuest(entry)
 	if not entry then return false, "chưa chọn quest" end
 	local ok, result = fireComm("StartQuest", entry.name, entry.id)
@@ -864,12 +799,6 @@ local function startQuest(entry)
 		return false
 	end
 	log("Đã gửi StartQuest " .. entry.name .. " (id " .. tostring(entry.id) .. ")")
-	task.wait(0.3)
-	local visible = questGuiVisible()
-	S.quest.sawGui = visible == true
-	if visible == false then
-		log("Chưa thấy khung quest hiện lên: tên/id quest có thể sai hoặc chưa đủ level.", true)
-	end
 	S.quest.entry = entry
 	S.quest.phase = "farm"
 	S.quest.timer = os.clock()
@@ -879,8 +808,15 @@ end
 local function claimQuest(entry)
 	if not entry then return end
 	local done = false
-	-- Blox Fruits tự trả thưởng khi đủ số quái; ở đây chỉ thử bấm NPC.
-	-- (Bản cũ gọi CommF_(tên quest, id) và coi như thành công dù server bỏ qua.)
+
+	-- cách 1: gọi lại remote đúng tên quest
+	local ok, result = fireComm(entry.name, entry.id)
+	if ok then
+		log("Claim cách 1 (" .. entry.name .. "): " .. tostring(result))
+		done = true
+	end
+
+	-- cách 2: bấm ClickDetector của NPC
 	local npc = findNpc(entry)
 	if npc then
 		local part = partOf(npc)
@@ -910,72 +846,53 @@ local function claimQuest(entry)
 	end
 
 	if not done then
-		log("Claim chưa ăn – hãy bấm nói chuyện với NPC 1 lần", true)
+		log("Claim chưa ăn – mày bấm nói chuyện với NPC 1 lần rồi báo tao", true)
 	end
 	return done
 end
 
 local function questTick()
-	if questBusy then return end
-	questBusy = true
-	local ok, err = pcall(function()
-		local entry = currentQuestEntry()
-		if not entry then
-			log("Không có quest nào trong danh sách bảng", true)
+	local entry = currentQuestEntry()
+	if not entry then
+		log("Không có quest nào trong danh sách bảng", true)
+		return
+	end
+	local phase = S.quest.phase
+
+	if phase == "idle" or phase == "done" then
+		goToNpc(entry)
+		S.quest.phase = "travel"
+		S.quest.timer = os.clock()
+	elseif phase == "travel" then
+		if os.clock() - (S.quest.timer or 0) > 0.4 then
+			startQuest(entry)
+		end
+	elseif phase == "farm" then
+		local elapsed = os.clock() - (S.quest.timer or 0)
+		if elapsed >= S.V.QuestFarmTime then
+			S.quest.phase = "claim"
 			return
 		end
-		local phase = S.quest.phase
-
-		if phase == "idle" or phase == "done" then
-			goToNpc(entry)
-			S.quest.phase = "travel"
-			S.quest.timer = os.clock()
-		elseif phase == "travel" then
-			if os.clock() - (S.quest.timer or 0) > 0.4 then
-				if not startQuest(entry) then
-					-- lỗi remote: chờ rồi thử lại, không spam mỗi tick
-					S.quest.phase = "wait"
-					S.quest.timer = os.clock()
-				end
-			end
-		elseif phase == "farm" then
-			local visible = questGuiVisible()
-			if visible == true then S.quest.sawGui = true end
-			if S.quest.sawGui and visible == false then
-				-- khung quest biến mất = đã xong, nhận lại đúng quest này
-				log("Quest xong, nhận lại " .. entry.name)
-				S.quest.sawGui = false
-				S.quest.phase = "idle"
-				return
-			end
-			local elapsed = os.clock() - (S.quest.timer or 0)
-			if elapsed >= S.V.QuestFarmTime and not S.quest.sawGui then
-				S.quest.phase = "claim"
-				return
-			end
-			local target = nearestEnemy(entry.enemy, math.max(S.V.Range, 800))
-			farmTarget = target
-			if target then
-				local part = partOf(target)
-				if part then
-					goNear(part, S.V.Height)
-					attackLoop(false)
-				end
-			end
-		elseif phase == "claim" then
-			claimQuest(entry)
-			-- không tự nhảy sang quest kế: level chưa chắc đủ, lặp quest hiện tại
-			S.quest.phase = "wait"
-			S.quest.timer = os.clock()
-			if refreshQuestLabel then refreshQuestLabel() end
-		elseif phase == "wait" then
-			if os.clock() - (S.quest.timer or 0) > 1.5 then
-				S.quest.phase = "idle"
+		local target = nearestEnemy(entry.enemy)
+		if target then
+			local part = partOf(target)
+			if part then
+				goNear(part, S.V.Height)
+				attackLoop(false)
 			end
 		end
-	end)
-	questBusy = false
-	if not ok then log("Quest lỗi: " .. tostring(err), true) end
+	elseif phase == "claim" then
+		claimQuest(entry)
+		local list = questsForSea(S.quest.sea)
+		S.quest.index = (S.quest.index % math.max(1, #list)) + 1
+		S.quest.entry = list[S.quest.index]
+		S.quest.phase = "wait"
+		S.quest.timer = os.clock()
+	elseif phase == "wait" then
+		if os.clock() - (S.quest.timer or 0) > 1.5 then
+			S.quest.phase = "idle"
+		end
+	end
 end
 
 --==========================================================
@@ -988,23 +905,10 @@ local function recordLearned(name, id)
 		if item.name == name and item.id == id then return end
 	end
 	learnedQuests[#learnedQuests + 1] = { name = name, id = id }
-	local applied = false
-	for _, quest in ipairs(QUESTS) do
-		if quest.name == name then
-			quest.id = id
-			applied = true
-		end
-	end
-	if S.quest.entry and S.quest.entry.name == name then
-		S.quest.entry.id = id
-		applied = true
-	end
-	log("Học được quest: " .. name .. " id " .. tostring(id) .. (applied and " (đã áp vào bảng)" or " (chưa có trong bảng quest)"))
-	if refreshQuestLabel then refreshQuestLabel() end
+	log("Học được quest: " .. name .. " id " .. tostring(id))
 end
 
 local function installQuestHook()
-	if hookInstalled then return true end
 	local comm = getComm()
 	if not comm then return false, "không thấy CommF_" end
 
@@ -1031,17 +935,10 @@ local function installQuestHook()
 
 	mt.__namecall = newcclosure_fn(function(self, ...)
 		local method = type(getnamecallmethod_fn) == "function" and getnamecallmethod_fn() or nil
-		if method == "InvokeServer" and self == comm and suppressLearn == 0 then
-			local own = false
-			if type(checkcaller) == "function" then
-				local okCheck, result = pcall(checkcaller)
-				own = okCheck and result == true
-			end
-			if not own then
-				local args = { ... }
-				if args[1] == "StartQuest" then
-					pcall(recordLearned, args[2], args[3])
-				end
+		if method == "InvokeServer" and self == comm then
+			local args = { ... }
+			if args[1] == "StartQuest" then
+				pcall(recordLearned, args[2], args[3])
 			end
 		end
 		return oldNamecall(self, ...)
@@ -1049,9 +946,7 @@ local function installQuestHook()
 
 	if type(setreadonly_fn) == "function" then pcall(setreadonly_fn, mt, true) end
 
-	hookInstalled = true
 	hookRestore = function()
-		hookInstalled = false
 		pcall(function()
 			if type(setreadonly_fn) == "function" then setreadonly_fn(mt, false) end
 			mt.__namecall = oldNamecall
@@ -1095,18 +990,14 @@ end
 local function scanNearby()
 	local myPos = rootPosition()
 	if not myPos then return end
-	local names, seen = {}, {}
-	local function consider(object)
-		if seen[object] then return end
-		seen[object] = true
-		local part = partOf(object)
-		if part and distance(myPos, part.Position) < 400 then
-			names[#names + 1] = string.format("%s(%.0f)", object.Name, distance(myPos, part.Position))
-		end
-	end
-	for _, unit in ipairs(collectUnits()) do consider(unit) end
+	local names = {}
 	for _, object in ipairs(Workspace:GetChildren()) do
-		if object:IsA("Model") then consider(object) end
+		if object:IsA("Model") then
+			local part = partOf(object)
+			if part and distance(myPos, part.Position) < 400 then
+				names[#names + 1] = string.format("%s(%.0f)", object.Name, distance(myPos, part.Position))
+			end
+		end
 	end
 	log("Gần đây (" .. #names .. "): " .. table.concat(names, ", "))
 end
@@ -1177,7 +1068,7 @@ local titleLabel = create("TextLabel", {
 	Size = UDim2.new(1, -80, 1, 0),
 	Position = UDim2.new(0, 12, 0, 0),
 	BackgroundTransparency = 1,
-	Text = "ZakaHub v5.1",
+	Text = "ZakaHub v5.0",
 	TextColor3 = Color3.fromRGB(240, 240, 255),
 	TextXAlignment = Enum.TextXAlignment.Left,
 	Font = Enum.Font.GothamBold,
@@ -1221,6 +1112,7 @@ local scroll = create("ScrollingFrame", {
 
 pcall(function()
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	logPanel.AutomaticCanvasSize = Enum.AutomaticSize.Y
 end)
 
 local listLayout = create("UIListLayout", {
@@ -1268,7 +1160,6 @@ local logText = create("TextLabel", {
 	AutomaticSize = Enum.AutomaticSize.Y,
 }, logPanel)
 S.logText = logText
-pcall(function() logPanel.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
 
 local reopen = create("TextButton", {
 	Name = "Reopen",
@@ -1348,7 +1239,6 @@ local function addToggle(label, key, callback)
 		TextColor3 = Color3.fromRGB(200, 200, 215),
 		Font = Enum.Font.Gotham,
 		TextSize = 13,
-		TextWrapped = true,
 		BorderSizePixel = 0,
 		LayoutOrder = nextOrder(),
 	}, scroll)
@@ -1485,25 +1375,17 @@ teleportButton.Activated:Connect(function()
 		log("Gõ tên đảo / vật thể trước đã", true)
 		return
 	end
-	local myPos = rootPosition()
-	local best, bestPart, bestDistance = nil, nil, math.huge
 	for _, object in ipairs(Workspace:GetDescendants()) do
 		if (object:IsA("Model") or object:IsA("BasePart")) and string.find(lower(object.Name), keyword, 1, true) then
 			local part = partOf(object)
 			if part then
-				local d = myPos and distance(myPos, part.Position) or 0
-				if d < bestDistance then
-					best, bestPart, bestDistance = object, part, d
-				end
+				teleportTo(part.Position + Vector3.new(0, 5, 0))
+				log("Đã bay tới: " .. object.Name)
+				return
 			end
 		end
 	end
-	if bestPart then
-		teleportTo(bestPart.Position + Vector3.new(0, 5, 0))
-		log(string.format("Đã bay tới: %s (cách %.0f stud)", best.Name, bestDistance))
-	else
-		log("Không thấy vật thể nào tên chứa: " .. teleportBox.Text, true)
-	end
+	log("Không thấy vật thể nào tên chứa: " .. teleportBox.Text, true)
 end)
 
 addSection("2. ESP (nhìn xuyên tường)")
@@ -1551,7 +1433,7 @@ local seaLabel = create("TextLabel", {
 }, scroll)
 round(seaLabel, 8)
 
-refreshQuestLabel = function()
+local function refreshQuestLabel()
 	local entry = currentQuestEntry()
 	if not entry then
 		seaLabel.Text = "Sea " .. S.quest.sea .. " · chưa có quest"
@@ -1595,7 +1477,7 @@ addNumber("Farm mỗi quest (giây)", "QuestFarmTime", 10, 300)
 addButton("HỌC quest ID (bật rồi nhận quest tay 1 lần)", function()
 	local ok, err = installQuestHook()
 	if ok then
-		log("Đã bật học quest: giờ vào game nhận quest bằng tay, nó sẽ ghi lại ID.")
+		log("Đã bật học quest: giờ mày vào game nhận quest bằng tay, nó sẽ ghi lại ID.")
 	else
 		log("Không hook được: " .. tostring(err), true)
 	end
@@ -1654,7 +1536,7 @@ do
 		end
 	end)
 
-	connect(UIS.InputChanged, "Kéo menu", function(input)
+	UIS.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
 			or input.UserInputType == Enum.UserInputType.Touch) then
 			local delta = input.Position - dragStart
@@ -1665,7 +1547,7 @@ do
 		end
 	end)
 
-	connect(UIS.InputEnded, "Thả menu", function(input)
+	UIS.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
@@ -1772,12 +1654,13 @@ end)
 -- 18. VÒNG LẶP CHÍNH
 --==========================================================
 
-local timerMove, timerEsp, timerFarm, timerQuest = 0, 0, 0, 0
+local timerMove, timerEsp, timerFarm, timerAttack, timerQuest = 0, 0, 0, 0, 0
 
 connect(RunService.Heartbeat, "Vòng lặp", function(dt)
 	timerMove = timerMove + dt
 	timerEsp = timerEsp + dt
 	timerFarm = timerFarm + dt
+	timerAttack = timerAttack + dt
 	timerQuest = timerQuest + dt
 
 	if timerMove >= 0.1 then
@@ -1789,10 +1672,7 @@ connect(RunService.Heartbeat, "Vòng lặp", function(dt)
 
 	if timerEsp >= 0.7 then
 		timerEsp = timerEsp % 0.7
-		if S.F.ESPEnemy or S.F.ESPBoss or S.F.ESPFruit or S.F.ESPChest
-			or S.F.ESPEgg or S.F.ESPSea or S.F.ESPPlayer or next(espObjects) ~= nil then
-			guard("ESP", syncEsp)
-		end
+		guard("ESP", syncEsp)
 		local camera = Workspace.CurrentCamera
 		if camera and camera.ViewportSize then
 			scale.Scale = math.max(0.55, math.min(1,
@@ -1815,15 +1695,12 @@ connect(RunService.Heartbeat, "Vòng lặp", function(dt)
 		end
 	end
 
-	-- đánh theo đúng AttackDelay (bản cũ bị chặn sàn 0.2s)
-	if S.F.Attack and aliveCheck(getChar()) then
-		guard("Đánh", attackLoop, false)
-	elseif (S.F.Farm or S.F.BossFarm or S.F.SeaHunt or S.F.QuestLoop)
-		and farmTarget and aliveCheck(farmTarget) then
-		local part = partOf(farmTarget)
-		local myPos = rootPosition()
-		if part and myPos and distance(myPos, part.Position) < 30 then
-			guard("Đánh", attackLoop, false)
+	if timerAttack >= 0.2 then
+		timerAttack = timerAttack % 0.2
+		if S.F.Attack and not S.F.Farm and not S.F.BossFarm and not S.F.SeaHunt then
+			if aliveCheck(getChar()) then
+				guard("Đánh", attackLoop, false)
+			end
 		end
 	end
 
@@ -1849,12 +1726,6 @@ local function cleanup()
 	connections = {}
 
 	pcall(restoreMovement)
-	pcall(function()
-		for part, canCollide in pairs(original.collisions) do
-			if part and part.Parent then part.CanCollide = canCollide end
-		end
-		original.collisions = {}
-	end)
 	pcall(function()
 		if original.lighting then
 			Lighting.Brightness = original.lighting.Brightness
@@ -1883,9 +1754,8 @@ env.ZakaHubController = { cleanup = cleanup }
 refreshToggles()
 refreshQuestLabel()
 
-log("ZakaHub v5.1 đã chạy. Bấm nút dưới đáy menu để xem log.")
+log("ZakaHub v5.0 đã chạy. Bấm nút dưới đáy menu để xem log.")
 log("Quest: chọn Sea -> chọn quest -> bật AUTO QUEST.")
-log("Lưu ý: bảng quest mẫu chưa chắc đúng tên/id của game; quest không ăn thì dùng HỌC quest.")
 log("Nếu quest không ăn ID: bấm HỌC quest rồi nhận quest tay 1 lần.")
-log("Chưa test trên Roblox thật – lỗi thì chụp dòng [LỖI] gửi mình.")
+log("Chưa test trên Roblox thật – lỗi thì chụp dòng [LỖI] gửi tao.")
 
