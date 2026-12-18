@@ -1,1670 +1,2483 @@
---[[
-==========================================================
-  ZakaHub VI  v6.1   (Blox Fruits / Roblox)
-  - Khong obfuscate, doc duoc tung dong
-  - Mobile (Delta / Arceus X / Zaka) + PC (Solara / Wave)
-  - Moi tinh nang deu co the bat/tat rieng, go sach khi tat
-  ----------------------------------------------------------
-  CO GI MOI SO VOI v6:
-   1. QUEST LOOP TRON VONG: bay toi NPC -> nhan -> farm dung
-      ten quai -> BAY VE NPC TRA QUEST (claim) -> quest ke.
-      (v6 truoc chi farm, khong quay ve tra)
-   2. DI BO TUNG CHANG: thay vi nhay teleport, nhan vat
-      MoveTo tung doan 40 studs, tu nhay khi vuong, tu go ket.
-      Chon duoc: Di bo / Bay / Teleport cho moi tinh nang.
-   3. ROUTE RUNNER: nap danh sach diem, no tu di lan luot
-      tung diem (dao / NPC / quai), lap lai, co thoi gian dung.
-   4. HOC QUEST ID: hook CommF_ -> nhan quest tay 1 lan ->
-      no ghi lai ID that cua ban game dang choi.
-==========================================================
-]]
+--[[ ==========================================================================
+	ZakaHub v6.2  ·  Blox Fruits + Steal An Egg  (mobile / PC)
+	Kết hợp v6.0 (giao diện/tính năng) + v6.1 (di chuyển/route/ESP tên)
+	Loader: getgenv().Key = "ZAKA2026" rồi loadstring main.lua
+	Không obfuscate - đọc được từng dòng - sửa được từng chỗ
+	UI tiếng Việt, tự co giãn, kéo được, thu nhỏ về nút ZK
+	========================================================================== ]]
 
---====================== SERVICES ==========================
+-- Kiểm tra key (loader đặt getgenv().Key trước khi chạy)
+do
+	local supplied = ""
+	pcall(function() supplied = tostring(getgenv().Key or "") end)
+	if supplied ~= "ZAKA2026" then
+		warn("[ZakaHub] Sai key. Dùng: getgenv().Key = \"ZAKA2026\"")
+		return
+	end
+	pcall(function()
+		if type(getgenv().ZakaHubCleanup) == "function" then getgenv().ZakaHubCleanup() end
+	end)
+end
+
+local env = (getfenv and getfenv()) or _G
+
+local function tryService(name)
+	local ok, service = pcall(function() return game:GetService(name) end)
+	if ok then return service end
+	return nil
+end
+
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local Lighting = game:GetService("Lighting")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local StarterGui = game:GetService("StarterGui")
-local VirtualUser = game:GetService("VirtualUser")
+local RS = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local P = Players.LocalPlayer
 
-local LP = Players.LocalPlayer
+local UserInputService = tryService("UserInputService")
+local TweenService = tryService("TweenService")
+local VirtualUser = tryService("VirtualUser")
+local TeleportService = tryService("TeleportService")
+local HttpService = tryService("HttpService")
+local CoreGui = tryService("CoreGui")
+local StarterGui = tryService("StarterGui")
 
-local function hud(msg, dur)
-    dur = dur or 3
-    pcall(function()
-        StarterGui:SetCore("SendNotification", {
-            Title = "ZakaHub VI",
-            Text = tostring(msg),
-            Duration = dur,
-        })
-    end)
-end
+--==========================================================================
+-- 1. TRẠNG THÁI
+--==========================================================================
 
---======================== STATE ===========================
 local S = {
-    ver        = "6.1",
-    running     = true,
-    moveMode    = "walk",   -- "walk" | "fly" | "tp"
-    walkSpeed   = 55,
-    stopDist    = 7,
-    walkTimeout = 25,
-    unstick     = true,     -- tu nhay / go ket khi di bo
-    espRange    = 600,
-    espMax      = 40,
-    espNames    = true,
-    attackRate  = 0.12,
-    logLines    = {},
+	F = {},              -- cờ bật/tắt từng tính năng
+	N = {                -- các ô số
+		Speed = 16,
+		Jump = 50,
+		FlySpeed = 60,
+		Range = 700,
+		Height = 4,
+		AttackDelay = 0.12,
+		AuraRange = 30,
+		QuestFarmTime = 240,
+		ESPDist = 2500,
+		AimRange = 300,
+		KenRange = 30,
+	},
+	quest = { sea = 1, index = 1, entry = nil },
+	saved = nil,
+	flyY = nil,
+	alive = true,
+	errors = 0,
+	lastError = "",
+	lastErrorAt = 0,
+	startedAt = os.clock(),
+	moveMode = "tp", -- walk | fly | tp (cho NPC/route/loot xa)
+	route = {},
+	questBusy = false,
+	selfInvoke = false,
+	hookInstalled = false,
+	kenActiveUntil = 0,
+	busoDone = false,
 }
 
-local FEAT = {}          -- danh sach tinh nang cho GUI
-local Toggle = {}        -- trang thai bat/tat theo key
-local Esp = { objs = {}, folder = nil }
-local Quest = {
-    state      = "IDLE",
-    list       = {},     -- quest user chon
-    idx        = 0,
-    npcName    = nil,
-    npcPos     = nil,
-    mobName    = nil,
-    amount     = 0,
-    kills      = 0,
-    learned    = {},     -- {id=..., num=...}
-    learning   = false,
-    loopOn     = false,
-    retry      = 0,
-}
-local Route = { list = {}, running = false, loop = false, waitAt = 2, idx = 0 }
-local Saved  = { pos = nil }
+local original = { Lighting = nil, Collide = {} }
+local combat = { module = nil, tried = false, shakerStopped = false }
+local gui = { logText = nil, statusLabel = nil, root = nil, screen = nil, logPanel = nil }
+local learnedQuests = {}
+local earlyConnections = {}
+local lastLogLines = {}
 
---======================== LOG =============================
-local function log(msg, isErr)
-    local line = string.format("[%s] %s", os.date("%H:%M:%S"), tostring(msg))
-    table.insert(S.logLines, { text = line, err = isErr and true or false })
-    while #S.logLines > 200 do table.remove(S.logLines, 1) end
-    if isErr then warn(line) else print(line) end
-    if _G.ZAKA_GUI and _G.ZAKA_GUI.refreshLog then
-        pcall(_G.ZAKA_GUI.refreshLog, line, isErr)
-    end
+local function now()
+	return os.clock()
 end
 
-local lastErr, lastErrAt = nil, 0
-local function logErr(msg)
-    local now = os.clock()
-    if lastErr == tostring(msg) and now - lastErrAt < 3 then return end
-    lastErr, lastErrAt = tostring(msg), now
-    log("LOI: " .. tostring(msg), true)
+local function log(message, isError)
+	message = tostring(message)
+	local t = now()
+	if isError then
+		if message == S.lastError and (t - S.lastErrorAt) < 3 then
+			return
+		end
+		S.lastError = message
+		S.lastErrorAt = t
+		S.errors = S.errors + 1
+	end
+	local stamp = string.format("[%s] %s", os.date("%H:%M:%S"), message)
+	lastLogLines[#lastLogLines + 1] = stamp
+	if #lastLogLines > 120 then
+		table.remove(lastLogLines, 1)
+	end
+	if gui.logText then
+		local startIndex = math.max(1, #lastLogLines - 40)
+		local chunk = {}
+		for i = startIndex, #lastLogLines do
+			chunk[#chunk + 1] = lastLogLines[i]
+		end
+		gui.logText.Text = table.concat(chunk, "\n")
+	end
+	if gui.statusLabel then
+		gui.statusLabel.Text = string.format("Nhật ký · %d lỗi · chạm để xem", S.errors)
+	end
 end
 
---======================== HELPERS =========================
-local function safe(fn, ...)
-    local ok, res = pcall(fn, ...)
-    if not ok then logErr(res) end
-    return ok, res
+local function notify(text)
+	if StarterGui then
+		pcall(function()
+			StarterGui:SetCore("SendNotification", { Title = "ZakaHub v6.2", Text = text, Duration = 3 })
+		end)
+	end
+end
+
+--==========================================================================
+-- 2. TIỆN ÍCH
+--==========================================================================
+
+local function lower(text)
+	return string.lower(tostring(text or ""))
+end
+
+local function contains(text, keyword)
+	if keyword == nil or keyword == "" then return false end
+	return string.find(lower(text), lower(keyword), 1, true) ~= nil
 end
 
 local function getChar()
-    return LP and LP.Character
-end
-
-local function getRoot()
-    local c = getChar()
-    if not c then return nil end
-    return c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Torso") or c.PrimaryPart
+	local character = P.Character
+	if character and character.Parent then return character end
+	return nil
 end
 
 local function getHum()
-    local c = getChar()
-    if not c then return nil end
-    return c:FindFirstChildOfClass("Humanoid")
+	local character = getChar()
+	if not character then return nil end
+	return character:FindFirstChildOfClass("Humanoid")
 end
 
-local function alive()
-    local h = getHum()
-    return h ~= nil and h.Health > 0
+local function getRoot()
+	local character = getChar()
+	if not character then return nil end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root then return root end
+	if character.PrimaryPart then return character.PrimaryPart end
+	return character:FindFirstChildWhichIsA("BasePart", true)
 end
 
-local function pos()
-    local r = getRoot()
-    return r and r.Position or nil
+local function partOf(object)
+	if not object then return nil end
+	if object:IsA("BasePart") then return object end
+	if object:IsA("Model") then
+		local root = object:FindFirstChild("HumanoidRootPart")
+		if root then return root end
+		if object.PrimaryPart then return object.PrimaryPart end
+		return object:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
 end
 
-local function dist(a, b)
-    if not a or not b then return math.huge end
-    local dx, dy, dz = a.X - b.X, a.Y - b.Y, a.Z - b.Z
-    return math.sqrt(dx * dx + dy * dy + dz * dz)
+local function distanceTo(object)
+	local root = getRoot()
+	local part = partOf(object)
+	if not root or not part then return math.huge end
+	return (root.Position - part.Position).Magnitude
 end
 
-local function nameOf(inst)
-    return inst and inst.Name or "?"
+local function healthOf(model)
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then return hum.Health, hum.MaxHealth end
+	return 0, 0
 end
 
-local function getCharPart(plr)
-    local c = plr and plr.Character
-    if not c then return nil end
-    return c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("Head")
+local function teleportTo(position, lookAt)
+	local root = getRoot()
+	if not root or not position then return false end
+	pcall(function()
+		if lookAt then
+			root.CFrame = CFrame.new(position, Vector3.new(lookAt.X, position.Y, lookAt.Z))
+		else
+			root.CFrame = CFrame.new(position)
+		end
+		root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+	end)
+	return true
 end
 
-local function isAliveMob(inst)
-    if not inst or not inst.Parent then return false end
-    local h = inst:FindFirstChildOfClass("Humanoid")
-    if not h then return false end
-    return h.Health > 0
-end
-
-local function setSpeed(v)
-    local h = getHum()
-    if h then h.WalkSpeed = v end
-end
-
-local function setJump(v)
-    local h = getHum()
-    if h then
-        pcall(function() h.UseJumpPower = true end)
-        h.JumpPower = v
-    end
-end
-
---======================== MOVEMENT ========================
--- Teleport thang (nhanh nhung de bi flag / roi khoi map)
-local function tpTo(target)
-    local c, r = getChar(), getRoot()
-    if not c or not r then return false end
-    local p = Vector3.new(target.X, target.Y + 3, target.Z)
-    local ok = pcall(function()
-        if c.PivotTo then
-            c:PivotTo(CFrame.new(p))
-        else
-            r.CFrame = CFrame.new(p)
-        end
-    end)
-    if not ok then
-        ok = pcall(function() r.CFrame = CFrame.new(p) end)
-    end
-    return ok
-end
-
--- Di bo tung chang: MoveTo tung doan 40 studs, tu nhay khi vuong
-local function walkTo(target, stopDist, timeout)
-    stopDist = stopDist or S.stopDist
-    timeout = timeout or S.walkTimeout
-    local t0 = os.clock()
-    local lastPos = pos()
-    local stuck = 0
-    local hum = getHum()
-    if not hum then return false end
-    while os.clock() - t0 < timeout do
-        if not S.running then return false end
-        local r, h = getRoot(), getHum()
-        if not r or not h then return false end
-        local flat = Vector3.new(target.X, r.Position.Y, target.Z)
-        local d = (flat - r.Position).Magnitude
-        if d <= stopDist then
-            pcall(function() h:MoveTo(r.Position) end)
-            return true
-        end
-        local dir = (flat - r.Position).Unit
-        local legLen = math.min(d, 40)
-        local leg = r.Position + dir * legLen
-        pcall(function() h:MoveTo(Vector3.new(leg.X, target.Y, leg.Z)) end)
-        task.wait(0.22)
-        local moved = dist(r.Position, lastPos or r.Position)
-        if moved < 1.2 then
-            stuck = stuck + 1
-            pcall(function() h.Jump = true end)
-            if stuck >= 3 then
-                if S.unstick then
-                    local up = r.Position + dir * 14 + Vector3.new(0, 5, 0)
-                    pcall(function() r.CFrame = CFrame.new(up) end)
-                end
-                stuck = 0
-            end
-        else
-            stuck = 0
-        end
-        lastPos = r.Position
-    end
-    return false
-end
-
--- Di chuyen theo che do da chon: walk / fly / tp
+-- Di chuyển tới điểm xa theo chế độ: walk (từng chặng) / fly / tp
 local function gotoPoint(target, stopDist)
-    stopDist = stopDist or S.stopDist
-    if not target or not pos() then return false end
-    local d = dist(pos(), target)
-    if d <= stopDist then return true end
-    if S.moveMode == "tp" then
-        tpTo(target)
-        task.wait(0.15)
-        return dist(pos(), target) <= stopDist + 12
-    elseif S.moveMode == "fly" then
-        local r = getRoot()
-        if not r then return false end
-        local t0 = os.clock()
-        while os.clock() - t0 < S.walkTimeout do
-            local rr = getRoot()
-            if not rr then return false end
-            local dd = dist(rr.Position, target)
-            if dd <= stopDist then return true end
-            local dir = (target - rr.Position).Unit
-            pcall(function() rr.CFrame = CFrame.new(rr.Position + dir * math.min(dd, 18)) end)
-            task.wait(0.05)
-        end
-        return false
-    end
-    return walkTo(target, stopDist)
+	stopDist = stopDist or 8
+	local root = getRoot()
+	if not root or not target then return false end
+	if (root.Position - target).Magnitude <= stopDist then return true end
+	if S.moveMode == "walk" then
+		local t0, lastPos, stuck = now(), root.Position, 0
+		while now() - t0 < 25 and S.alive do
+			local r, h = getRoot(), getHum()
+			if not r or not h then return false end
+			local flat = Vector3.new(target.X, r.Position.Y, target.Z)
+			local d = (flat - r.Position).Magnitude
+			if d <= stopDist then pcall(function() h:MoveTo(r.Position) end) return true end
+			local dir = (flat - r.Position).Unit
+			local leg = r.Position + dir * math.min(d, 40)
+			pcall(function() h:MoveTo(Vector3.new(leg.X, target.Y, leg.Z)) end)
+			task.wait(0.22)
+			if (r.Position - lastPos).Magnitude < 1.2 then
+				stuck = stuck + 1
+				pcall(function() h.Jump = true end)
+				if stuck >= 3 then
+					teleportTo(r.Position + dir * 14 + Vector3.new(0, 5, 0))
+					stuck = 0
+				end
+			else stuck = 0 end
+			lastPos = r.Position
+		end
+		return false
+	elseif S.moveMode == "fly" then
+		local t0 = now()
+		while now() - t0 < 25 and S.alive do
+			local r = getRoot()
+			if not r then return false end
+			local d = (target - r.Position).Magnitude
+			if d <= stopDist then return true end
+			local dir = (target - r.Position).Unit
+			teleportTo(r.Position + dir * math.min(d, 18), target)
+			task.wait(0.05)
+		end
+		return false
+	end
+	teleportTo(target + Vector3.new(0, 3, 0))
+	task.wait(0.15)
+	local r2 = getRoot()
+	return r2 ~= nil and (r2.Position - target).Magnitude <= stopDist + 12
 end
 
--- Bay len / xuong (giu do cao)
-local function flyStep(dy)
-    local r = getRoot()
-    if not r then return end
-    pcall(function() r.CFrame = CFrame.new(r.Position + Vector3.new(0, dy, 0)) end)
+local function isPlayerCharacter(model)
+	if not model then return false end
+	local ok, player = pcall(function() return Players:GetPlayerFromCharacter(model) end)
+	return ok and player ~= nil
 end
 
---======================== ATTACK ==========================
-local function equipWeapon(keyword)
-    local c = getChar()
-    if not c then return false end
-    keyword = string.lower(keyword or "melee")
-    local tool = c:FindFirstChildOfClass("Tool")
-    if tool and string.find(string.lower(tool.Name), keyword, 1, true) then return true end
-    local bp = LP:FindFirstChild("Backpack")
-    if not bp then return false end
-    for _, t in ipairs(bp:GetChildren()) do
-        if t:IsA("Tool") and string.find(string.lower(t.Name), keyword, 1, true) then
-            pcall(function() t.Parent = c end)
-            task.wait(0.1)
-            return true
-        end
-    end
-    return false
+--==========================================================================
+-- 3. REMOTE / GAME API  (Blox Fruits dùng CommF_)
+--==========================================================================
+
+local function remoteFolder()
+	local remotes = RS:FindFirstChild("Remotes")
+	return remotes
 end
 
-local function attackOnce()
-    local c = getChar()
-    if not c then return end
-    local tool = c:FindFirstChildOfClass("Tool")
-    if tool then
-        pcall(function() tool:Activate() end)
-    else
-        pcall(function() VirtualUser:ClickButton1(Vector2.new(0, 0)) end)
-    end
-end
-
---======================== ESP =============================
-local function espFolder()
-    if Esp.folder and Esp.folder.Parent then return Esp.folder end
-    local parent
-    if gethui then pcall(function() parent = gethui() end) end
-    parent = parent or game:GetService("CoreGui")
-    local f = Instance.new("Folder")
-    f.Name = "ZakaHub_ESP"
-    f.Parent = parent
-    Esp.folder = f
-    Esp.objs = {}
-    return f
-end
-
-local function removeEsp(inst)
-    local rec = Esp.objs[inst]
-    if not rec then return end
-    if rec.hl then pcall(function() rec.hl:Destroy() end) end
-    if rec.bb then pcall(function() rec.bb:Destroy() end) end
-    Esp.objs[inst] = nil
-end
-
-local function clearEsp()
-    for inst in pairs(Esp.objs) do removeEsp(inst) end
-    Esp.objs = {}
-    if Esp.folder then pcall(function() Esp.folder:Destroy() end) end
-    Esp.folder = nil
-end
-
-local ESP_COLORS = {
-    enemy    = Color3.fromRGB(255, 70, 70),
-    boss     = Color3.fromRGB(255, 140, 0),
-    fruit    = Color3.fromRGB(120, 255, 120),
-    chest    = Color3.fromRGB(255, 220, 60),
-    egg      = Color3.fromRGB(160, 200, 255),
-    seabest  = Color3.fromRGB(80, 200, 255),
-    player   = Color3.fromRGB(230, 120, 255),
-}
-
-local function addEsp(inst, kind)
-    if Esp.objs[inst] then return end
-    local folder = espFolder()
-    local col = ESP_COLORS[kind] or Color3.fromRGB(255, 255, 255)
-    local hl = Instance.new("Highlight")
-    hl.Name = "ZK_" .. kind
-    hl.FillColor = col
-    hl.OutlineColor = col
-    hl.FillTransparency = 0.65
-    hl.OutlineTransparency = 0
-    hl.Adornee = inst
-    hl.Parent = folder
-
-    local bb
-    if S.espNames then
-        bb = Instance.new("BillboardGui")
-        bb.Name = "ZK_name"
-        bb.AlwaysOnTop = true
-        bb.Size = UDim2.new(0, 160, 0, 34)
-        bb.StudsOffset = Vector3.new(0, 3, 0)
-        bb.Adornee = inst
-        bb.Parent = folder
-        local tl = Instance.new("TextLabel")
-        tl.Name = "txt"
-        tl.Size = UDim2.new(1, 0, 1, 0)
-        tl.BackgroundTransparency = 1
-        tl.TextScaled = true
-        tl.Font = Enum.Font.GothamBold
-        tl.TextColor3 = col
-        tl.TextStrokeTransparency = 0.3
-        tl.Text = inst.Name
-        tl.Parent = bb
-    end
-    Esp.objs[inst] = { hl = hl, bb = bb, kind = kind }
-end
-
--- Lay danh sach muc tieu theo loai
-local function collectTargets(kind, rootPos, range)
-    local out = {}
-    if not rootPos then return out end
-    local function isNpcLike(inst)
-        return inst:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
-            or inst:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
-    end
-
-    local function push(inst)
-        -- NPC quest co prompt/click -> khong coi la quai de farm
-        if (kind == "enemy" or kind == "boss" or kind == "seabest") and isNpcLike(inst) then return end
-        local tp = inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChild("Head") or inst:FindFirstChild("Handle")
-        if not tp then return end
-        local d = dist(rootPos, tp.Position)
-        if d <= range then table.insert(out, { inst = inst, d = d, p = tp.Position }) end
-    end
-
-    if kind == "player" then
-        for _, pl in ipairs(Players:GetPlayers()) do
-            if pl ~= LP and pl.Character then
-                local h = pl.Character:FindFirstChildOfClass("Humanoid")
-                if h and h.Health > 0 then push(pl.Character) end
-            end
-        end
-        return out
-    end
-
-    local folders = {
-        enemy   = { "Enemies", "Enemy" },
-        boss    = { "Bosses", "Boss" },
-        fruit   = { "Fruits", "Fruit" },
-        chest   = { "Chests", "Chest" },
-        egg     = { "Eggs", "Egg" },
-        seabest = { "SeaBeasts", "SeaBeast" },
-    }
-    local names = {
-        enemy   = { "Bandit", "Monkey", "Gorilla", "Pirate", "Brute", "Soldier", "Fishman", "Ninja", "Zombie", "Skeleton" },
-        seabest = { "SeaBeast", "Sea Beast", "TerrorShark", "Terror Shark", "Leviathan", "Hydra" },
-        boss    = { "Boss" },
-    }
-
-    for _, fname in ipairs(folders[kind] or {}) do
-        local f = Workspace:FindFirstChild(fname, true)
-        if f then
-            for _, m in ipairs(f:GetChildren()) do
-                if isAliveMob(m) then push(m) end
-            end
-        end
-    end
-
-    -- fallback: quet toan workspace theo ten
-    local keys = names[kind]
-    if keys then
-        for _, obj in ipairs(Workspace:GetDescendants()) do
-            if obj:IsA("Model") and obj ~= getChar() then
-                local low = string.lower(obj.Name)
-                for _, k in ipairs(keys) do
-                    if string.find(low, string.lower(k), 1, true) then
-                        if isAliveMob(obj) then push(obj) end
-                        break
-                    end
-                end
-            end
-        end
-    end
-    return out
-end
-
-local function nearestTarget(kind, range)
-    local list = collectTargets(kind, pos(), range or S.espRange)
-    table.sort(list, function(a, b) return a.d < b.d end)
-    return list[1] and list[1].inst or nil, list[1] and list[1].p or nil
-end
-
--- Vong lap ESP: cap nhat 4 lan/giay
-local function espTick()
-    local kinds = { "enemy", "boss", "fruit", "chest", "egg", "seabest", "player" }
-    local rp = pos()
-    if not rp then return end
-
-    local keep = {}
-    for _, kind in ipairs(kinds) do
-        if Toggle["esp_" .. kind] then
-            local list = collectTargets(kind, rp, S.espRange)
-            table.sort(list, function(a, b) return a.d < b.d end)
-            for i, item in ipairs(list) do
-                if i <= S.espMax then
-                    if not Esp.objs[item.inst] then addEsp(item.inst, kind) end
-                    keep[item.inst] = true
-                    local rec = Esp.objs[item.inst]
-                    if rec and rec.bb then
-                        local tl = rec.bb:FindFirstChild("txt")
-                        if tl then
-                            tl.Text = string.format("%s [%d]", item.inst.Name, math.floor(item.d))
-                        end
-                    end
-                end
-            end
-        end
-    end
-    for inst, rec in pairs(Esp.objs) do
-        if not keep[inst] or not inst.Parent then removeEsp(inst) end
-    end
-end
-
---====================== REMOTES ===========================
 local function commF()
-    local rs = ReplicatedStorage:FindFirstChild("Remotes")
-    local r = rs and rs:FindFirstChild("CommF_")
-    return r
+	local remotes = remoteFolder()
+	if not remotes then return nil end
+	return remotes:FindFirstChild("CommF_")
 end
 
 local function invoke(...)
-    local r = commF()
-    if not r then return false, "khong tim thay CommF_" end
-    local args = { ... }
-    local ok, res = pcall(function() return r:InvokeServer(unpack(args)) end)
-    if not ok then return false, res end
-    return true, res
+	local remote = commF()
+	if not remote then
+		log("Không thấy CommF_ (vào đúng game trước đã)", true)
+		return nil
+	end
+	local ok, result = pcall(function(...)
+		return remote:InvokeServer(...)
+	end, ...)
+	if not ok then
+		log("Remote lỗi: " .. tostring(result), true)
+		return nil
+	end
+	return result
 end
 
 local function fireRemote(remoteName, ...)
-    local rs = ReplicatedStorage
-    local r = rs:FindFirstChild(remoteName, true)
-    if not r then return false end
-    local args = { ... }
-    local ok = pcall(function() r:FireServer(unpack(args)) end)
-    return ok
+	local remotes = remoteFolder()
+	if not remotes then return end
+	local remote = remotes:FindFirstChild(remoteName)
+	if not remote then return end
+	pcall(function(...)
+		if remote:IsA("RemoteEvent") or remote.ClassName == "RemoteEvent" then
+			remote:FireServer(...)
+		else
+			remote:InvokeServer(...)
+		end
+	end, ...)
 end
 
---====================== QUEST DATA ========================
--- ID quest thay doi theo ban update. Dung bang nay lam goi y,
--- sai thi bat "Hoc quest ID" roi nhan quest bang tay 1 lan.
-local QUEST_DB = {
-    -- Sea 1
-    { id = "BanditQuest1",       npc = "Bandit",        mob = "Bandit",        amount = 5,  sea = 1 },
-    { id = "MonkeyQuest1",       npc = "Monkey",        mob = "Monkey",        amount = 6,  sea = 1 },
-    { id = "GorillaQuest1",      npc = "Gorilla",       mob = "Gorilla",       amount = 7,  sea = 1 },
-    { id = "PirateQuest1",       npc = "Pirate",        mob = "Pirate",        amount = 8,  sea = 1 },
-    { id = "BruteQuest1",        npc = "Brute",         mob = "Brute",         amount = 9,  sea = 1 },
-    { id = "SnowBanditQuest1",   npc = "Snow Bandit",   mob = "Snow Bandit",   amount = 10, sea = 1 },
-    { id = "SnowmanQuest1",      npc = "Snowman",       mob = "Snowman",       amount = 11, sea = 1 },
-    -- Sea 2
-    { id = "Area1Quest",         npc = "Area 1",        mob = "Raider",        amount = 12, sea = 2 },
-    { id = "Area2Quest",         npc = "Area 2",        mob = "Mercenary",     amount = 14, sea = 2 },
-    { id = "MarineQuest2",       npc = "Marine",        mob = "Marine",        amount = 15, sea = 2 },
-    { id = "SkyQuest",           npc = "Sky",           mob = "Sky Bandit",    amount = 16, sea = 2 },
-    { id = "PrisonerQuest",      npc = "Prisoner",      mob = "Prisoner",      amount = 18, sea = 2 },
-    -- Sea 3
-    { id = "FishmanQuest",       npc = "Fishman",       mob = "Fishman",       amount = 20, sea = 3 },
-    { id = "MagmaQuest",         npc = "Magma Ninja",   mob = "Magma Ninja",   amount = 22, sea = 3 },
-    { id = "HauntedQuest1",      npc = "Haunted",       mob = "Zombie",        amount = 24, sea = 3 },
-    { id = "IceQuest",           npc = "Ice",           mob = "Ice",           amount = 26, sea = 3 },
-    { id = "CakeQuest",          npc = "Cake",          mob = "Cake",          amount = 28, sea = 3 },
+--==========================================================================
+-- 4. DỮ LIỆU GAME: QUEST / BOSS / NPC
+--==========================================================================
+
+-- ID quest đổi theo bản update -> dùng nút "HỌC quest ID" để lấy ID thật.
+-- Tên quest theo dạng game dùng: StartQuest("JungleQuest", 1/2).
+-- Bảng này là gợi ý theo Sea; sai bản update thì dùng nút HỌC quest ID,
+-- ID học được sẽ tự áp vào quest đang chọn.
+local QUESTS = {
+	[1] = {
+		{ name = "Bandit", id = "BanditQuest1", level = 1, req = 1, mob = "Bandit", npc = "Bandit" },
+		{ name = "Monkey", id = "JungleQuest", level = 1, req = 15, mob = "Monkey", npc = "Jungle" },
+		{ name = "Gorilla", id = "JungleQuest", level = 2, req = 20, mob = "Gorilla", npc = "Jungle" },
+		{ name = "Pirate", id = "BuggyQuest1", level = 1, req = 30, mob = "Pirate", npc = "Buggy" },
+		{ name = "Brute", id = "BuggyQuest1", level = 2, req = 40, mob = "Brute", npc = "Buggy" },
+		{ name = "Desert Bandit", id = "DesertQuest", level = 1, req = 60, mob = "Desert Bandit", npc = "Desert" },
+		{ name = "Desert Officer", id = "DesertQuest", level = 2, req = 75, mob = "Desert Officer", npc = "Desert" },
+		{ name = "Snow Bandit", id = "SnowQuest", level = 1, req = 90, mob = "Snow Bandit", npc = "Snow" },
+		{ name = "Snowman", id = "SnowQuest", level = 2, req = 105, mob = "Snowman", npc = "Snow" },
+		{ name = "Chief Petty Officer", id = "MarineQuest2", level = 1, req = 120, mob = "Chief Petty Officer", npc = "Marine" },
+		{ name = "Sky Bandit", id = "SkyQuest1", level = 1, req = 150, mob = "Sky Bandit", npc = "Sky" },
+		{ name = "Dark Master", id = "SkyQuest1", level = 2, req = 175, mob = "Dark Master", npc = "Sky" },
+		{ name = "Prisoner", id = "PrisonerQuest", level = 1, req = 190, mob = "Prisoner", npc = "Prisoner" },
+		{ name = "Dangerous Prisoner", id = "PrisonerQuest", level = 2, req = 210, mob = "Dangerous Prisoner", npc = "Prisoner" },
+		{ name = "Toga Warrior", id = "ColosseumQuest", level = 1, req = 250, mob = "Toga Warrior", npc = "Colosseum" },
+		{ name = "Gladiator", id = "ColosseumQuest", level = 2, req = 275, mob = "Gladiator", npc = "Colosseum" },
+		{ name = "Military Soldier", id = "MagmaQuest", level = 1, req = 300, mob = "Military Soldier", npc = "Magma" },
+		{ name = "Military Spy", id = "MagmaQuest", level = 2, req = 325, mob = "Military Spy", npc = "Magma" },
+		{ name = "Fishman Warrior", id = "FishmanQuest", level = 1, req = 375, mob = "Fishman Warrior", npc = "Fishman" },
+		{ name = "Fishman Lord", id = "FishmanQuest", level = 2, req = 400, mob = "Fishman Lord", npc = "Fishman" },
+		{ name = "Sky Warrior", id = "SkyQuest2", level = 1, req = 450, mob = "Sky Warrior", npc = "Sky" },
+		{ name = "God", id = "SkyQuest2", level = 2, req = 475, mob = "God", npc = "Sky" },
+	},
+	[2] = {
+		{ name = "Raider", id = "Area1Quest", level = 1, req = 700, mob = "Raider", npc = "Area 1" },
+		{ name = "Mercenary", id = "Area1Quest", level = 2, req = 725, mob = "Mercenary", npc = "Area 1" },
+		{ name = "Swan Pirate", id = "Area2Quest", level = 1, req = 750, mob = "Swan Pirate", npc = "Area 2" },
+		{ name = "Factory Staff", id = "Area2Quest", level = 2, req = 775, mob = "Factory Staff", npc = "Area 2" },
+		{ name = "Marine Captain", id = "MarineQuest3", level = 1, req = 800, mob = "Marine Captain", npc = "Marine" },
+		{ name = "Zombie", id = "ZombieQuest", level = 1, req = 850, mob = "Zombie", npc = "Zombie" },
+		{ name = "Vampire", id = "ZombieQuest", level = 2, req = 875, mob = "Vampire", npc = "Zombie" },
+		{ name = "Snow Trooper", id = "SnowMountainQuest", level = 1, req = 900, mob = "Snow Trooper", npc = "Snow" },
+		{ name = "Winter Warrior", id = "SnowMountainQuest", level = 2, req = 925, mob = "Winter Warrior", npc = "Snow" },
+		{ name = "Lab Subordinate", id = "HotAndColdQuest", level = 1, req = 950, mob = "Lab Subordinate", npc = "Lab" },
+		{ name = "Horned Warrior", id = "HotAndColdQuest", level = 2, req = 975, mob = "Horned Warrior", npc = "Horned" },
+		{ name = "Ship Deckhand", id = "CursedShipQuest", level = 1, req = 1250, mob = "Ship Deckhand", npc = "Ship" },
+		{ name = "Ship Engineer", id = "CursedShipQuest", level = 2, req = 1275, mob = "Ship Engineer", npc = "Ship" },
+		{ name = "Water Fighter", id = "IceCreamQuest", level = 1, req = 1300, mob = "Water Fighter", npc = "Ice Cream" },
+		{ name = "Citizen", id = "IceCreamQuest", level = 2, req = 1325, mob = "Citizen", npc = "Ice Cream" },
+	},
+	[3] = {
+		{ name = "Pirate Millionaire", id = "PirateMillionaireQuest", level = 1, req = 1500, mob = "Pirate Millionaire", npc = "Millionaire" },
+		{ name = "Dragon Crew Warrior", id = "DragonQuest", level = 1, req = 1525, mob = "Dragon Crew Warrior", npc = "Dragon" },
+		{ name = "Dragon Crew Archer", id = "DragonQuest", level = 2, req = 1575, mob = "Dragon Crew Archer", npc = "Dragon" },
+		{ name = "Female Islander", id = "IslanderQuest", level = 1, req = 1600, mob = "Female Islander", npc = "Islander" },
+		{ name = "Giant Islander", id = "IslanderQuest", level = 2, req = 1625, mob = "Giant Islander", npc = "Islander" },
+		{ name = "Marine Commodore", id = "MarineQuest4", level = 1, req = 1650, mob = "Marine Commodore", npc = "Marine" },
+		{ name = "Marine Rear Admiral", id = "MarineQuest4", level = 2, req = 1675, mob = "Marine Rear Admiral", npc = "Marine" },
+		{ name = "Fishman Raider", id = "FishmanQuest3", level = 1, req = 1700, mob = "Fishman Raider", npc = "Fishman" },
+		{ name = "Fishman Captain", id = "FishmanQuest3", level = 2, req = 1725, mob = "Fishman Captain", npc = "Fishman" },
+		{ name = "Forest Pirate", id = "ForestQuest", level = 1, req = 1750, mob = "Forest Pirate", npc = "Forest" },
+		{ name = "Mythological Pirate", id = "ForestQuest", level = 2, req = 1775, mob = "Mythological Pirate", npc = "Forest" },
+		{ name = "Jungle Pirate", id = "JunglePirateQuest", level = 1, req = 1800, mob = "Jungle Pirate", npc = "Jungle" },
+		{ name = "Musketeer Pirate", id = "JunglePirateQuest", level = 2, req = 1825, mob = "Musketeer Pirate", npc = "Jungle" },
+		{ name = "Reborn Skeleton", id = "HauntedQuest1", level = 1, req = 1975, mob = "Reborn Skeleton", npc = "Haunted" },
+		{ name = "Living Zombie", id = "HauntedQuest1", level = 2, req = 2000, mob = "Living Zombie", npc = "Haunted" },
+		{ name = "Demonic Soul", id = "HauntedQuest2", level = 1, req = 2025, mob = "Demonic Soul", npc = "Haunted" },
+		{ name = "Posessed Mummy", id = "HauntedQuest2", level = 2, req = 2050, mob = "Posessed Mummy", npc = "Haunted" },
+		{ name = "Peanut Scout", id = "NutsIslandQuest", level = 1, req = 2075, mob = "Peanut Scout", npc = "Peanut" },
+		{ name = "Candy Rebel", id = "IceCreamIslandQuest", level = 1, req = 2300, mob = "Candy Rebel", npc = "Candy" },
+		{ name = "Cursed Skeleton", id = "CursedSkeletonQuest", level = 1, req = 2425, mob = "Cursed Skeleton", npc = "Cursed" },
+	},
 }
 
-local function findNpc(name)
-    if not name or name == "" then return nil end
-    local low = string.lower(name)
-    local best, bestScore = nil, -1
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Model") and string.find(string.lower(obj.Name), low, 1, true) then
-            local score = 0
-            if obj:FindFirstChildOfClass("Humanoid") then score = score + 1 end
-            if obj:FindFirstChildWhichIsA("ProximityPrompt", true) then score = score + 2 end
-            if obj:FindFirstChildWhichIsA("ClickDetector", true) then score = score + 2 end
-            local root = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
-            if root and pos() then
-                local d = dist(pos(), root.Position)
-                if d < 400 then score = score + 1 end
-            end
-            if score > bestScore then best, bestScore = obj, score end
-        end
-    end
-    if not best then return nil end
-    return best, best:FindFirstChild("HumanoidRootPart") or best:FindFirstChild("Head")
+local BOSSES = {
+	[1] = { "Gorilla King", "Bobby", "The Saw", "Yeti", "Pirate Lord", "Thunder God", "Ice Admiral", "Greybeard", "Saber Expert", "Soul Reaper" },
+	[2] = { "Cursed Captain", "Darkbeard", "Diamond", "Rip_Indra", "Order", "Dough King", "Cake Prince", "Sea Beast" },
+	[3] = { "Stone", "Hydra Leader", "Kitsune", "Longma", "Tide Keeper", "Elite Pirate", "Leviathan", "Terror Shark", "Sea Beast", "Dough King", "Cake Prince", "Soul Reaper", "Darkbeard", "Rip_Indra" },
+}
+
+local SEA_KEYWORDS = {
+	"sea beast", "seabeast", "terror shark", "leviathan", "hydra", "fishman lord",
+	"shark", "sea_", "kraken", "isle", "sailor",
+}
+
+local NPC_QUICK = {
+	{ label = "Trái ác quỷ (Fruit Dealer)", keyword = "Blox Fruit Dealer" },
+	{ label = "Kiếm (Sword Dealer)", keyword = "Sword Dealer" },
+	{ label = "Súng (Gun Dealer)", keyword = "Gun Dealer" },
+	{ label = "Haki (Haki Teacher)", keyword = "Haki" },
+	{ label = "Rèn (Blacksmith)", keyword = "Blacksmith" },
+	{ label = "Ability Master", keyword = "Ability" },
+	{ label = "Cousin (mua trái random)", keyword = "Cousin" },
+}
+
+local function questsForSea(sea)
+	return QUESTS[sea] or QUESTS[1]
 end
 
---==================== LEARN QUEST ID ======================
--- Hook CommF_ de ghi lai ID quest khi ban nhan quest bang tay
-local function startLearn()
-    if Quest.learning then return end
-    Quest.learning = true
-    local r = commF()
-    if not r then
-        Quest.learning = false
-        logErr("Khong thay CommF_ - khong hook duoc")
-        return
-    end
-    if hookfunction then
-        local old = r.InvokeServer
-        local new
-        new = hookfunction(old, function(self, ...)
-            local args = { ... }
-            if args[1] == "StartQuest" then
-                table.insert(Quest.learned, { id = args[2], num = args[3] })
-                log(string.format("Hoc duoc quest: %s  (so %s)", tostring(args[2]), tostring(args[3])))
-                hud("Hoc quest: " .. tostring(args[2]))
-            end
-            return old(self, ...)
-        end)
-        Quest.learning = false
-        if new then log("Dang hoc quest ID - nhan quest bang tay 1 lan") end
-    else
-        Quest.learning = false
-        logErr("Executor khong ho tro hookfunction - dung bang co san + nhap tay")
-    end
+local function currentQuest()
+	if S.quest.entry then return S.quest.entry end
+	local list = questsForSea(S.quest.sea)
+	S.quest.index = math.min(S.quest.index, #list)
+	S.quest.index = math.max(S.quest.index, 1)
+	S.quest.entry = list[S.quest.index]
+	return S.quest.entry
 end
 
---====================== QUEST LOOP ========================
-local function questPick(idx)
-    local q = QUEST_DB[idx]
-    return q
+--==========================================================================
+-- 5. QUÉT MỤC TIÊU (quái / boss / đồ rơi)
+--==========================================================================
+
+local units = {}
+local unitsAt = 0
+local UNIT_REFRESH = 0.8
+
+local function scanUnitsNow()
+	local list, seen = {}, {}
+	local myCharacter = getChar()
+	local function push(model, fromRoot)
+		if model == myCharacter or seen[model] then return end
+		if isPlayerCharacter(model) then return end
+		-- NPC giao quest đứng thẳng trong Workspace: có prompt/click thì bỏ qua
+		if fromRoot and (model:FindFirstChildWhichIsA("ProximityPrompt", true)
+			or model:FindFirstChildWhichIsA("ClickDetector", true)) then return end
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then return end
+		local root = model:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		seen[model] = true
+		list[#list + 1] = { model = model, hum = hum, root = root, name = model.Name }
+	end
+	local enemies = Workspace:FindFirstChild("Enemies")
+	local bosses = Workspace:FindFirstChild("Bosses")
+	if enemies or bosses then
+		for _, folder in ipairs({ enemies, bosses }) do
+			if folder then
+				for _, child in ipairs(folder:GetChildren()) do
+					if child:IsA("Model") then push(child, false) end
+				end
+			end
+		end
+		for _, child in ipairs(Workspace:GetChildren()) do
+			if child:IsA("Model") then push(child, true) end
+		end
+	else
+		for _, object in ipairs(Workspace:GetDescendants()) do
+			if object:IsA("Model") then push(object, true) end
+		end
+	end
+	units = list
+	unitsAt = now()
+	return list
 end
 
-local function nextQuest()
-    Quest.idx = Quest.idx + 1
-    if Quest.idx > #Quest.list then Quest.idx = 1 end
-    return Quest.list[Quest.idx]
+local function getUnits()
+	if (now() - unitsAt) > UNIT_REFRESH then
+		return scanUnitsNow()
+	end
+	return units
 end
 
-local function claimQuest(npcModel)
-    -- Thu lan luot nhieu cach
-    local ok, res = invoke("CompleteQuest")
-    if ok then return true, "CommF_:CompleteQuest" end
-    local ok2 = invoke("ClaimQuest")
-    if ok2 then return true, "CommF_:ClaimQuest" end
-    if npcModel then
-        local prompt = npcModel:FindFirstChildWhichIsA("ProximityPrompt", true)
-        if prompt then
-            pcall(function() prompt:InputHoldBegin(); prompt:InputHoldEnd() end)
-            return true, "ProximityPrompt"
-        end
-        local cd = npcModel:FindFirstChildWhichIsA("ClickDetector", true)
-        if cd then
-            pcall(function() fireclickdetector(cd) end)
-            pcall(function() cd:FireServer() end)
-            return true, "ClickDetector"
-        end
-    end
-    return false, "khong tra duoc (server khong nhan)"
+local function nearestUnit(keyword, maxDistance, includePlayers)
+	local root = getRoot()
+	if not root then return nil end
+	maxDistance = maxDistance or S.N.Range
+	local best, bestDistance = nil, math.huge
+	for _, unit in ipairs(getUnits()) do
+		local okName = (keyword == nil) or contains(unit.name, keyword)
+		if okName and unit.model.Parent and unit.hum and unit.hum.Health > 0 then
+			local skipPlayer = (not includePlayers) and isPlayerCharacter(unit.model)
+			if not skipPlayer then
+				local d = (root.Position - unit.root.Position).Magnitude
+				if d <= maxDistance and d < bestDistance then
+					best, bestDistance = unit, d
+				end
+			end
+		end
+	end
+	if best then
+		best.distance = bestDistance
+	end
+	return best
 end
 
-local function expValue()
-    local d = LP:FindFirstChild("Data")
-    local e = d and d:FindFirstChild("Exp")
-    return e and e.Value or nil
+local function nearestLoot(keyword, maxDistance)
+	local root = getRoot()
+	if not root then return nil end
+	maxDistance = maxDistance or S.N.Range
+	local best, bestDistance, bestPart = nil, math.huge, nil
+	for _, object in ipairs(Workspace:GetDescendants()) do
+		if object:IsA("Model") or object:IsA("BasePart") then
+			if contains(object.Name, keyword) then
+				local part = partOf(object)
+				if part then
+					local d = (root.Position - part.Position).Magnitude
+					if d <= maxDistance and d < bestDistance then
+						best, bestDistance, bestPart = object, d, part
+					end
+				end
+			end
+		end
+	end
+	if best then
+		return best, bestDistance, bestPart
+	end
+	return nil
 end
 
-local function stopQuestLoop()
-    Quest.loopOn = false
-    Quest.state = "IDLE"
-    log("Auto quest: DUNG")
+--==========================================================================
+-- 6. ESP
+--==========================================================================
+
+local espList = {}
+local espGroups = {
+	ESPEnemy = { keyword = nil, folderOnly = true, color = Color3.fromRGB(255, 90, 90) },
+	ESPBoss  = { keyword = nil, boss = true, color = Color3.fromRGB(255, 40, 160) },
+	ESPFruit = { loot = "fruit", color = Color3.fromRGB(120, 255, 140) },
+	ESPChest = { loot = "chest", color = Color3.fromRGB(255, 210, 90) },
+	ESPEgg   = { loot = "egg", color = Color3.fromRGB(200, 160, 255) },
+	ESPSea   = { sea = true, color = Color3.fromRGB(90, 220, 255) },
+	ESPPlayer = { players = true, color = Color3.fromRGB(120, 190, 255) },
+}
+
+local function clearEsp()
+	for model, rec in pairs(espList) do
+		pcall(function() rec.hl:Destroy() end)
+		if rec.bb then pcall(function() rec.bb:Destroy() end) end
+	end
+	espList = {}
 end
 
-local function startQuestLoop()
-    if #Quest.list == 0 then
-        for _, q in ipairs(QUEST_DB) do table.insert(Quest.list, q) end
-    end
-    if #Quest.list == 0 then logErr("Chua co quest nao trong danh sach"); return end
-    if Quest.loopOn then return end
-    Quest.loopOn = true
-    Quest.idx = 0
-    log("Auto quest: CHAY (vong: nhan -> farm -> ve NPC tra -> quest ke)")
-
-    task.spawn(function()
-        while Quest.loopOn and S.running do
-            local q = nextQuest()
-            if not q then break end
-
-            -- 1) Tim NPC quest
-            Quest.state = "TIM NPC"
-            local npcModel, npcPart = findNpc(q.npc)
-            if not (npcPart or Quest.npcPos) then
-                logErr("Khong tim thay NPC " .. tostring(q.npc) .. " - bo qua")
-                task.wait(1)
-            else
-                local npcPos = npcPart and npcPart.Position or Quest.npcPos
-                Quest.npcPos = npcPos
-                Quest.npcName = q.npc
-
-                -- 2) Di toi NPC (di bo / bay / tp theo che do)
-                Quest.state = "TOI NPC (" .. tostring(q.npc) .. ")"
-                log("-> Toi NPC " .. tostring(q.npc) .. " [" .. S.moveMode .. "]")
-                gotoPoint(npcPos, 10)
-
-                -- 3) Nhan quest
-                Quest.state = "NHAN QUEST"
-                local expBefore = expValue()
-                local ok = invoke("StartQuest", q.id, q.amount)
-                if not ok then ok = invoke("StartQuest", q.id) end
-                if not ok then
-                    -- thu bam prompt/click tren NPC
-                    if npcModel then
-                        local prompt = npcModel:FindFirstChildWhichIsA("ProximityPrompt", true)
-                        if prompt then pcall(function() prompt:InputHoldBegin(); prompt:InputHoldEnd() end) end
-                        local cd = npcModel:FindFirstChildWhichIsA("ClickDetector", true)
-                        if cd then pcall(function() fireclickdetector(cd) end) end
-                    end
-                end
-                task.wait(1.2)
-
-                -- 4) Farm dung ten quai
-                Quest.state = "FARM " .. tostring(q.mob)
-                Quest.mobName = q.mob
-                Quest.amount = q.amount or 10
-                Quest.kills = 0
-                local farmStart = os.clock()
-                local lastKillCheck = os.clock()
-
-                while Quest.loopOn and S.running do
-                    if os.clock() - farmStart > (Quest.amount * 25 + 60) then
-                        logErr("Farm qua lau - di tra quest")
-                        break
-                    end
-                    local target, tpos = nearestTarget("enemy", S.espRange)
-                    -- uu tien dung ten quai cua quest
-                    local list = collectTargets("enemy", pos(), S.espRange)
-                    for _, it in ipairs(list) do
-                        if string.find(string.lower(it.inst.Name), string.lower(Quest.mobName), 1, true) then
-                            target, tpos = it.inst, it.p
-                            break
-                        end
-                    end
-                    if not target then
-                        Quest.state = "TIM QUAI " .. tostring(Quest.mobName)
-                        task.wait(0.8)
-                        farmStart = farmStart + 0.4
-                    else
-                        local d = dist(pos(), tpos)
-                        if d > 14 then
-                            gotoPoint(tpos, 10)
-                        else
-                            attackOnce()
-                        end
-                        -- dem kill: quai chet / bien mat
-                        if not target.Parent or not isAliveMob(target) then
-                            Quest.kills = Quest.kills + 1
-                            log(string.format("Kill %d/%d", Quest.kills, Quest.amount))
-                            task.wait(0.2)
-                            if Quest.kills >= Quest.amount then break end
-                        end
-                    end
-                    task.wait(0.15)
-                end
-
-                -- 5) BAY VE NPC TRA QUEST
-                if Quest.loopOn then
-                    Quest.state = "VE NPC TRA"
-                    log("<- Quay ve NPC " .. tostring(q.npc) .. " de tra quest [" .. S.moveMode .. "]")
-                    local nm, np = findNpc(q.npc)
-                    local back = (np and np.Position) or Quest.npcPos
-                    if back then
-                        gotoPoint(back, 9)
-                        task.wait(0.4)
-                    end
-
-                    -- 6) Tra quest (thu 3 cach)
-                    Quest.state = "TRA QUEST"
-                    local expBefore2 = expValue()
-                    local done, how = claimQuest(nm)
-                    task.wait(1.2)
-                    local expAfter = expValue()
-                    if expAfter and expBefore2 and expAfter ~= expBefore2 then
-                        log("Tra quest OK (" .. tostring(how) .. ") - exp tang")
-                    elseif done then
-                        log("Da gui tra quest (" .. tostring(how) .. ")")
-                    else
-                        logErr("Tra quest that bai - thu lai sau 3s")
-                        task.wait(3)
-                        claimQuest(nm)
-                    end
-                end
-            end
-            task.wait(0.6)
-        end
-        Quest.state = "IDLE"
-    end)
+local function addEsp(model, color)
+	if not model or espList[model] then return end
+	local ok, rec = pcall(function()
+		local h = Instance.new("Highlight")
+		h.Name = "ZakaESP"
+		h.Adornee = model
+		h.FillColor = color
+		h.OutlineColor = color
+		h.FillTransparency = 0.55
+		h.OutlineTransparency = 0.1
+		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		h.Parent = model
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "ZakaESPName"
+		bb.AlwaysOnTop = true
+		bb.Size = UDim2.new(0, 160, 0, 30)
+		bb.StudsOffset = Vector3.new(0, 3, 0)
+		bb.Adornee = model
+		bb.Parent = model
+		local tl = Instance.new("TextLabel")
+		tl.Name = "txt"
+		tl.Size = UDim2.new(1, 0, 1, 0)
+		tl.BackgroundTransparency = 1
+		tl.TextScaled = true
+		tl.Font = Enum.Font.GothamBold
+		tl.TextColor3 = color
+		tl.TextStrokeTransparency = 0.3
+		tl.Text = model.Name
+		tl.Parent = bb
+		return { hl = h, bb = bb, label = tl }
+	end)
+	if ok and rec then espList[model] = rec end
 end
 
---====================== ROUTE RUNNER ======================
-local function routeAddCurrent(name)
-    local p = pos()
-    if not p then return end
-    table.insert(Route.list, {
-        name = name or ("Diem " .. (#Route.list + 1)),
-        pos = Vector3.new(p.X, p.Y, p.Z),
-        wait = Route.waitAt,
-    })
-    log(string.format("Them diem %d: %s", #Route.list, name or ""))
+local function refreshEsp()
+	local any = false
+	for key in pairs(espGroups) do
+		if S.F[key] then any = true break end
+	end
+	if not any then
+		if next(espList) then clearEsp() end
+		return
+	end
+
+	local wanted = {}
+
+	if S.F.ESPEnemy or S.F.ESPBoss then
+		for _, unit in ipairs(getUnits()) do
+			local isPlayer = isPlayerCharacter(unit.model)
+			if not isPlayer then
+				local name = lower(unit.name)
+				local isBoss = string.find(name, "boss", 1, true) ~= nil
+				for _, bossName in ipairs(BOSSES[S.quest.sea] or {}) do
+					if contains(name, lower(bossName)) then isBoss = true break end
+				end
+				if S.F.ESPEnemy and not isBoss then
+					wanted[unit.model] = espGroups.ESPEnemy.color
+				elseif S.F.ESPBoss and isBoss then
+					wanted[unit.model] = espGroups.ESPBoss.color
+				end
+			end
+		end
+	end
+
+	if S.F.ESPFruit or S.F.ESPChest or S.F.ESPEgg then
+		local root = getRoot()
+		local candidates = {}
+		for _, object in ipairs(Workspace:GetDescendants()) do
+			if object:IsA("Model") or object:IsA("BasePart") then
+				local name = lower(object.Name)
+				local color = nil
+				if S.F.ESPChest and string.find(name, "chest", 1, true) then color = espGroups.ESPChest.color
+				elseif S.F.ESPFruit and string.find(name, "fruit", 1, true) then color = espGroups.ESPFruit.color
+				elseif S.F.ESPEgg and string.find(name, "egg", 1, true) then color = espGroups.ESPEgg.color end
+				-- bỏ vật thể con trùng tên với cha để không chồng ESP
+				if color and object.Parent and contains(object.Parent.Name, object.Name) then color = nil end
+				if color and root then
+					local part = partOf(object)
+					if part then
+						local d = (root.Position - part.Position).Magnitude
+						if d <= S.N.ESPDist then candidates[#candidates + 1] = { object = object, color = color, d = d } end
+					end
+				end
+			end
+		end
+		table.sort(candidates, function(a, b) return a.d < b.d end)
+		for i, item in ipairs(candidates) do
+			if i > 40 then break end
+			wanted[item.object] = item.color
+		end
+	end
+
+	if S.F.ESPSea then
+		for _, unit in ipairs(getUnits()) do
+			for _, keyword in ipairs(SEA_KEYWORDS) do
+				if contains(unit.name, keyword) then
+					wanted[unit.model] = espGroups.ESPSea.color
+					break
+				end
+			end
+		end
+	end
+
+	if S.F.ESPPlayer then
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= P and player.Character then
+				wanted[player.Character] = espGroups.ESPPlayer.color
+			end
+		end
+	end
+
+	for model, rec in pairs(espList) do
+		if not wanted[model] or not model.Parent then
+			pcall(function() rec.hl:Destroy() end)
+			if rec.bb then pcall(function() rec.bb:Destroy() end) end
+			espList[model] = nil
+		end
+	end
+	local rootNow = getRoot()
+	for model, color in pairs(wanted) do
+		addEsp(model, color)
+		local rec = espList[model]
+		if rec and rec.label and rootNow then
+			local part = partOf(model)
+			if part then
+				rec.label.Text = string.format("%s [%d]", model.Name, math.floor((rootNow.Position - part.Position).Magnitude))
+			end
+		end
+	end
 end
 
-local function routeAddName(name)
-    local m, part = findNpc(name)
-    if not part then logErr("Khong thay vat the ten " .. tostring(name)); return end
-    table.insert(Route.list, { name = name, pos = part.Position, wait = Route.waitAt })
-    log("Them diem: " .. tostring(name))
+--==========================================================================
+-- 7. CHIẾN ĐẤU
+--==========================================================================
+
+local function getCombatModule()
+	if combat.tried then return combat.module end
+	combat.tried = true
+	local ok, module = pcall(function()
+		local playerScripts = P:FindFirstChild("PlayerScripts")
+		local framework = playerScripts and playerScripts:FindFirstChild("CombatFramework")
+		if framework then return require(framework) end
+		return nil
+	end)
+	if ok and module then
+		combat.module = module
+	end
+	return combat.module
 end
 
-local function routeClear()
-    Route.list = {}
-    Route.idx = 0
-    log("Da xoa route")
+local function stopCameraShake()
+	if combat.shakerStopped then return end
+	combat.shakerStopped = true
+	pcall(function()
+		local util = RS:FindFirstChild("Util")
+		local shaker = util and util:FindFirstChild("CameraShaker")
+		if shaker then
+			require(shaker):Stop()
+		end
+	end)
 end
 
-local function routeStop()
-    Route.running = false
-    log("Route: DUNG")
+local function equipWeapon()
+	local character = getChar()
+	local hum = getHum()
+	if not character or not hum then return nil end
+	local keyword = S.weaponKeyword or ""
+	local held = character:FindFirstChildWhichIsA("Tool")
+	if held and (keyword == "" or contains(held.Name, keyword)) then
+		return held
+	end
+	local backpack = P:FindFirstChild("Backpack") or P:FindFirstChildOfClass("Backpack")
+	if not backpack then return held end
+	local best = nil
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") then
+			if keyword == "" or contains(item.Name, keyword) then
+				best = item
+				break
+			end
+		end
+	end
+	if best then
+		pcall(function() hum:EquipTool(best) end)
+		return best
+	end
+	return held
 end
 
-local function routeStart()
-    if #Route.list == 0 then logErr("Route rong - them diem truoc"); return end
-    if Route.running then return end
-    Route.running = true
-    log("Route: CHAY " .. #Route.list .. " diem [" .. S.moveMode .. "]")
-    task.spawn(function()
-        repeat
-            for i, wp in ipairs(Route.list) do
-                if not Route.running or not S.running then break end
-                Route.idx = i
-                log(string.format("Route %d/%d: %s", i, #Route.list, wp.name))
-                gotoPoint(wp.pos, 8)
-                local t0 = os.clock()
-                while Route.running and os.clock() - t0 < (wp.wait or 2) do task.wait(0.2) end
-            end
-        until not Route.loop or not Route.running or not S.running
-        Route.running = false
-        log("Route: xong")
-    end)
+local function attackOnce()
+	local character = getChar()
+	if not character then return false end
+	local tool = character:FindFirstChildWhichIsA("Tool")
+	if not tool then
+		tool = equipWeapon()
+	end
+	if not tool then return false end
+	local ok = pcall(function() tool:Activate() end)
+	return ok
 end
 
---====================== MISC FEATURES =====================
-local noclipOn = false
-local function noclipLoop()
-    while S.running and noclipOn do
-        local c = getChar()
-        if c then
-            for _, p in ipairs(c:GetDescendants()) do
-                if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
-            end
-        end
-        task.wait(0.25)
-    end
+--==========================================================================
+-- 8. NHÂN VẬT: TỐC ĐỘ / NHẢY / BAY / NOCLIP / SÁNG / AFK
+--==========================================================================
+
+local movement = { walk = 16, jump = 50 }
+local flyBody = nil
+local noclipped = {}
+
+local function saveLighting()
+	if original.Lighting then return end
+	original.Lighting = {
+		Brightness = Lighting.Brightness,
+		ClockTime = Lighting.ClockTime,
+		FogEnd = Lighting.FogEnd,
+		Ambient = Lighting.Ambient,
+		OutdoorAmbient = Lighting.OutdoorAmbient,
+		GlobalShadows = Lighting.GlobalShadows,
+	}
 end
 
-local function setNoclip(on)
-    noclipOn = on
-    if on then
-        task.spawn(noclipLoop)
-    else
-        local c = getChar()
-        if c then
-            for _, p in ipairs(c:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = true end
-            end
-        end
-    end
+local function applyBright()
+	saveLighting()
+	if S.F.Bright then
+		pcall(function()
+			Lighting.Brightness = 3
+			Lighting.ClockTime = 12
+			Lighting.FogEnd = 100000
+			Lighting.Ambient = Color3.fromRGB(180, 180, 180)
+			Lighting.OutdoorAmbient = Color3.fromRGB(180, 180, 180)
+		end)
+	elseif original.Lighting then
+		pcall(function()
+			Lighting.Brightness = original.Lighting.Brightness
+			Lighting.ClockTime = original.Lighting.ClockTime
+			Lighting.FogEnd = original.Lighting.FogEnd
+			Lighting.Ambient = original.Lighting.Ambient
+			Lighting.OutdoorAmbient = original.Lighting.OutdoorAmbient
+		end)
+	end
 end
 
-local lightBackup = nil
-local function setFullBright(on)
-    if on then
-        if not lightBackup then
-            lightBackup = {
-                Brightness = Lighting.Brightness,
-                Ambient = Lighting.Ambient,
-                OutdoorAmbient = Lighting.OutdoorAmbient,
-                FogEnd = Lighting.FogEnd,
-                ClockTime = Lighting.ClockTime,
-            }
-        end
-        Lighting.Brightness = 3
-        Lighting.Ambient = Color3.fromRGB(180, 180, 180)
-        Lighting.OutdoorAmbient = Color3.fromRGB(180, 180, 180)
-        Lighting.FogEnd = 1e6
-        Lighting.ClockTime = 14
-    elseif lightBackup then
-        Lighting.Brightness = lightBackup.Brightness
-        Lighting.Ambient = lightBackup.Ambient
-        Lighting.OutdoorAmbient = lightBackup.OutdoorAmbient
-        Lighting.FogEnd = lightBackup.FogEnd
-        Lighting.ClockTime = lightBackup.ClockTime
-        lightBackup = nil
-    end
+local function applyFpsBoost()
+	saveLighting()
+	if S.F.FpsBoost then
+		pcall(function()
+			Lighting.GlobalShadows = false
+			Lighting.FogEnd = 400
+			Lighting.FogStart = 200
+		end)
+	elseif original.Lighting then
+		pcall(function()
+			Lighting.GlobalShadows = original.Lighting.GlobalShadows
+			Lighting.FogEnd = original.Lighting.FogEnd
+		end)
+	end
 end
 
-local function antiAfk()
-    local ok = pcall(function()
-        LP.Idled:Connect(function()
-            pcall(function() VirtualUser:CaptureController() end)
-            pcall(function() VirtualUser:ClickButton2(Vector2.new()) end)
-        end)
-    end)
-    if ok then log("Anti-AFK: bat") else logErr("Anti-AFK khong gan duoc") end
+local function applyNoclip()
+	local character = getChar()
+	if not character then return end
+	for _, part in ipairs(character:GetChildren()) do
+		if part:IsA("BasePart") then
+			if S.F.Noclip then
+				if noclipped[part] == nil then noclipped[part] = part.CanCollide end
+				part.CanCollide = false
+			else
+				if noclipped[part] ~= nil then
+					part.CanCollide = noclipped[part]
+					noclipped[part] = nil
+				end
+			end
+		end
+	end
+	if not S.F.Noclip and next(noclipped) ~= nil then
+		for part, value in pairs(noclipped) do
+			pcall(function() part.CanCollide = value end)
+		end
+		noclipped = {}
+	end
+end
+
+local function applyFly()
+	local root = getRoot()
+	local hum = getHum()
+	if not root or not hum then return end
+	if S.F.Fly then
+		if not flyBody or flyBody.Parent ~= root then
+			local ok, body = pcall(function()
+				local bv = Instance.new("BodyVelocity")
+				bv.Name = "ZakaFly"
+				bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+				bv.P = 4000
+				bv.Parent = root
+				return bv
+			end)
+			if ok then flyBody = body end
+		end
+		if flyBody then
+			if S.flyY == nil then S.flyY = root.Position.Y end
+			local direction = hum.MoveDirection or Vector3.new(0, 0, 0)
+			local vertical = (S.flyY - root.Position.Y) * 5
+			vertical = math.clamp(vertical, -S.N.FlySpeed, S.N.FlySpeed)
+			pcall(function()
+				flyBody.Velocity = direction * S.N.FlySpeed + Vector3.new(0, vertical, 0)
+			end)
+		end
+	else
+		if flyBody then
+			pcall(function() flyBody:Destroy() end)
+			flyBody = nil
+		end
+		S.flyY = nil
+	end
+end
+
+local function applyMovement()
+	local hum = getHum()
+	if not hum then return end
+	if S.F.Speed then hum.WalkSpeed = S.N.Speed end
+	if S.F.Jump then
+		pcall(function()
+			if hum.UseJumpPower then hum.JumpPower = S.N.Jump
+			else hum.JumpHeight = S.N.Jump / 6 end
+		end)
+	end
+end
+
+-- chống đứng yên
+pcall(function()
+	if P and P.Idled then
+		earlyConnections[#earlyConnections + 1] = P.Idled:Connect(function()
+			if not S.F.AFK then return end
+			if VirtualUser then
+				pcall(function()
+					VirtualUser:CaptureController()
+					VirtualUser:ClickButton2(Vector2.new(0, 0))
+				end)
+			end
+		end)
+	end
+end)
+
+-- nhảy vô hạn
+pcall(function()
+	if UserInputService and UserInputService.JumpRequest then
+		earlyConnections[#earlyConnections + 1] = UserInputService.JumpRequest:Connect(function()
+			if not S.F.InfJump then return end
+			local hum = getHum()
+			if hum then
+				pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+			end
+		end)
+	end
+end)
+
+--==========================================================================
+-- 9. QUEST
+--==========================================================================
+
+local function findNpc(entry)
+	if not entry then return nil end
+	local keyword = entry.npc or entry.name
+	local root = getRoot()
+	if not root then return nil end
+	local best, bestScore, bestDistance = nil, -1, math.huge
+	for _, object in ipairs(Workspace:GetDescendants()) do
+		if object:IsA("Model") and contains(object.Name, keyword) and not isPlayerCharacter(object) then
+			local isEnemy = false
+			for _, unit in ipairs(getUnits()) do
+				if unit.model == object then isEnemy = true break end
+			end
+			if not isEnemy then
+				local part = partOf(object)
+				if part then
+					local score = 0
+					if object:FindFirstChildOfClass("Humanoid") then score = score + 1 end
+					if object:FindFirstChildWhichIsA("ProximityPrompt", true) then score = score + 2 end
+					if object:FindFirstChildWhichIsA("ClickDetector", true) then score = score + 2 end
+					local d = (root.Position - part.Position).Magnitude
+					if score > bestScore or (score == bestScore and d < bestDistance) then
+						best, bestScore, bestDistance = part, score, d
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function goToNpc(entry)
+	local part = findNpc(entry)
+	if not part then
+		log("Không tìm thấy NPC: " .. tostring(entry and (entry.npc or entry.name) or "?"), true)
+		return false
+	end
+	gotoPoint(part.Position, 9)
+	log("Đã tới NPC: " .. tostring(entry.name))
+	return true
+end
+
+local function questFrameVisible()
+	local ok, visible = pcall(function()
+		local gui = P:FindFirstChild("PlayerGui")
+		local main = gui and gui:FindFirstChild("Main")
+		local quest = main and main:FindFirstChild("Quest")
+		return quest ~= nil and quest.Visible
+	end)
+	return ok and visible == true
+end
+
+local function startQuest(entry)
+	if not entry then return nil end
+	S.selfInvoke = true
+	local result = invoke("StartQuest", entry.id, entry.level)
+	S.selfInvoke = false
+	log(string.format("Nhận quest %s (id %s, số %s) -> %s", entry.name, entry.id, tostring(entry.level), tostring(result)))
+	return result
+end
+
+local function clickNpcPrompts(entry)
+	local part = findNpc(entry)
+	if not part then return end
+	local model = part.Parent
+	if not model then return end
+	pcall(function()
+		for _, child in ipairs(model:GetDescendants()) do
+			if child.ClassName == "ProximityPrompt" then
+				child:InputHoldBegin()
+				task.wait(0.2)
+				child:InputHoldEnd()
+			elseif child.ClassName == "ClickDetector" and fireclickdetector then
+				fireclickdetector(child)
+			end
+		end
+	end)
+end
+
+local function claimQuest(entry)
+	-- Blox Fruits tự trả thưởng khi đủ quái; về NPC + bấm prompt để nhận lại
+	if not entry then return end
+	goToNpc(entry)
+	clickNpcPrompts(entry)
+	log("Đã về NPC " .. entry.name .. " (thưởng quest game tự trả khi đủ quái)")
+end
+
+-- học ID quest thật bằng cách hook remote (cài 1 lần, không đệ quy, áp vào quest đang chọn)
+local function installQuestHook()
+	if S.hookInstalled then
+		log("Đã bật HỌC quest rồi - nhận quest bằng tay 1 lần")
+		return true
+	end
+	local remote = commF()
+	if not remote then log("Không thấy CommF_ để hook", true) return false end
+	local hookFn = nil
+	pcall(function() hookFn = (getgenv and getgenv().hookfunction) or hookfunction end)
+	if type(hookFn) ~= "function" then
+		log("Executor này không có hookfunction", true)
+		return false
+	end
+	local original
+	local okHook, err = pcall(function()
+		original = hookFn(remote.InvokeServer, function(self, ...)
+			local args = { ... }
+			if not S.selfInvoke and args[1] == "StartQuest" and type(args[2]) == "string" then
+				learnedQuests[#learnedQuests + 1] = { id = args[2], level = args[3] }
+				local entry = currentQuest()
+				if entry then
+					entry.id = args[2]
+					if type(args[3]) == "number" then entry.level = args[3] end
+					if S.updateQuestLabel then S.updateQuestLabel() end
+				end
+				log("Học + áp ID quest: " .. tostring(args[2]) .. " (số " .. tostring(args[3]) .. ")")
+			end
+			return original(self, ...)
+		end)
+	end)
+	if not okHook or type(original) ~= "function" then
+		log("Hook lỗi: " .. tostring(err), true)
+		return false
+	end
+	S.hookInstalled = true
+	log("Đã bật HỌC quest - giờ nhận quest bằng tay 1 lần")
+	return true
+end
+
+--==========================================================================
+-- 10. AUTO FARM
+--==========================================================================
+
+local farm = {
+	attackAt = 0,
+	questState = "idle",
+	questSeen = false,
+	questAt = 0,
+	lastTarget = nil,
+}
+
+local function engage(unit, height)
+	if not unit then return nil end
+	local root = getRoot()
+	if not root then return nil end
+	local hover = unit.root.Position + Vector3.new(0, height or S.N.Height, 0)
+	local d = (root.Position - hover).Magnitude
+	if d > 10 then
+		teleportTo(hover, unit.root.Position)
+		return unit
+	end
+	-- giữ vị trí trên đầu quái và quay mặt về quái khi đánh
+	teleportTo(hover, unit.root.Position)
+	if (now() - farm.attackAt) >= S.N.AttackDelay then
+		farm.attackAt = now()
+		equipWeapon()
+		attackOnce()
+	end
+	return unit
+end
+
+local function stepFarmNearest()
+	local target = nearestUnit(nil, S.N.Range)
+	if not target then
+		if farm.lastTarget then
+			log("Hết quái trong tầm quét")
+			farm.lastTarget = nil
+		end
+		return
+	end
+	if farm.lastTarget ~= target.name then
+		farm.lastTarget = target.name
+		log("Farm: " .. target.name)
+	end
+	engage(target)
+end
+
+local function stepBossFarm()
+	local bossName = S.bossName
+	local target = bossName and nearestUnit(bossName, S.N.Range)
+	if not target then
+		target = nearestUnit("boss", S.N.Range)
+	end
+	if not target then
+		for _, name in ipairs(BOSSES[S.quest.sea] or {}) do
+			target = nearestUnit(name, S.N.Range)
+			if target then break end
+		end
+	end
+	if not target then
+		if farm.lastTarget then
+			log("Không thấy boss trong tầm - chờ hồi sinh")
+			farm.lastTarget = nil
+		end
+		return
+	end
+	if farm.lastTarget ~= target.name then
+		farm.lastTarget = target.name
+		log("Boss farm: " .. target.name)
+	end
+	engage(target, S.N.Height + 2)
+end
+
+local function stepSeaHunt()
+	local target = nil
+	for _, keyword in ipairs(SEA_KEYWORDS) do
+		target = nearestUnit(keyword, S.N.Range)
+		if target then break end
+	end
+	if not target then
+		if farm.lastTarget then
+			log("Không thấy sinh vật biển trong tầm")
+			farm.lastTarget = nil
+		end
+		return
+	end
+	if farm.lastTarget ~= target.name then
+		farm.lastTarget = target.name
+		log("Săn biển: " .. target.name)
+	end
+	engage(target, S.N.Height + 4)
+end
+
+local function stepLoot(keyword, label)
+	local object, _, part = nearestLoot(keyword, S.N.Range)
+	if not part then return end
+	local root = getRoot()
+	if not root then return end
+	local d = (root.Position - part.Position).Magnitude
+	if d > 8 then
+		teleportTo(part.Position + Vector3.new(0, S.N.Height, 0))
+	elseif (now() - farm.attackAt) >= 0.4 then
+		farm.attackAt = now()
+		attackOnce()
+	end
+end
+
+local function stepQuestLoop()
+	local entry = currentQuest()
+	if not entry or S.questBusy then return end
+	local t = now()
+	if farm.questState == "idle" or farm.questState == "accept" then
+		S.questBusy = true
+		task.spawn(function()
+			goToNpc(entry)
+			startQuest(entry)
+			task.wait(1.2)
+			farm.questSeen = questFrameVisible()
+			if not farm.questSeen then clickNpcPrompts(entry) task.wait(0.8) farm.questSeen = questFrameVisible() end
+			farm.questState = "farm"
+			farm.questAt = now()
+			log(farm.questSeen and ("Đang làm quest " .. entry.name) or ("Chưa thấy khung quest " .. entry.name .. " - vẫn farm đúng quái, thử nhận lại sau"))
+			S.questBusy = false
+		end)
+		return
+	end
+	-- farm: chỉ đánh đúng quái của quest, không đánh quái bất kỳ
+	local target = nearestUnit(entry.mob, math.max(S.N.Range, 800))
+	if target then engage(target) end
+	local elapsed = t - farm.questAt
+	if farm.questSeen and elapsed > 10 and not questFrameVisible() then
+		log("Khung quest đã mất (xong quest) - nhận lại " .. entry.name)
+		farm.questState = "accept"
+	elseif not farm.questSeen and elapsed > 20 then
+		farm.questState = "accept"
+	elseif elapsed >= S.N.QuestFarmTime then
+		log("Quest quá lâu - về NPC nhận lại " .. entry.name .. " (không tự nhảy quest)")
+		farm.questState = "accept"
+	end
+end
+
+local function stepFarm()
+	if getHum() and getHum().Health <= 0 then return end
+	-- một chế độ farm tại một thời điểm, theo thứ tự ưu tiên
+	if S.F.QuestLoop then stepQuestLoop()
+	elseif S.F.Farm then stepFarmNearest()
+	elseif S.F.BossFarm then stepBossFarm()
+	elseif S.F.SeaHunt then stepSeaHunt()
+	elseif S.F.Chest then stepLoot("chest", "rương")
+	elseif S.F.Fruit then stepLoot("fruit", "trái")
+	elseif S.F.Egg then stepLoot("egg", "trứng")
+	elseif S.F.Drop then stepLoot("drops", "đồ rơi") end
+end
+
+--==========================================================================
+-- 11. TIẾN TRÌNH: HAKI / TRÁI / VŨ KHÍ
+--==========================================================================
+
+local function learnHaki(kind)
+	local result = invoke("BuyHaki", kind)
+	log(string.format("Mua %s -> %s", kind, tostring(result)))
+	return result
+end
+
+local function buyRandomFruit()
+	local result = invoke("Cousin", "Buy")
+	log("Mua trái random (Cousin) -> " .. tostring(result))
+	return result
+end
+
+local function storeFruits()
+	local backpack = P:FindFirstChild("Backpack") or P:FindFirstChildOfClass("Backpack")
+	if not backpack then
+		log("Không thấy Backpack", true)
+		return
+	end
+	local count = 0
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") and (contains(item.Name, "fruit")) then
+			local result = invoke("StoreFruit", item.Name)
+			log("Cất " .. item.Name .. " -> " .. tostring(result))
+			count = count + 1
+		end
+	end
+	if count == 0 then
+		log("Không có trái nào trong balo")
+	end
+end
+
+local function equipFruit()
+	local backpack = P:FindFirstChild("Backpack") or P:FindFirstChildOfClass("Backpack")
+	local hum = getHum()
+	if not backpack or not hum then return end
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") and (contains(item.Name, "fruit")) then
+			pcall(function() hum:EquipTool(item) end)
+			log("Đã trang bị: " .. item.Name)
+			return
+		end
+	end
+	log("Không thấy trái trong balo", true)
+end
+
+local function tryAwaken()
+	local attempts = {
+		{ "AwakenFruit" },
+		{ "AwakenFruit", "" },
+		{ "BlackbeardReward", "AwakenFruit", "1" },
+	}
+	for _, args in ipairs(attempts) do
+		local result = invoke(table.unpack(args))
+		if result ~= nil then
+			log("Thức tỉnh thử " .. args[1] .. " -> " .. tostring(result))
+		end
+	end
+end
+
+--==========================================================================
+-- 12. DỊCH CHUYỂN / TIỆN ÍCH
+--==========================================================================
+
+local function teleportByKeyword(keyword)
+	if keyword == nil or keyword == "" then
+		log("Gõ tên trước đã", true)
+		return false
+	end
+	local root = getRoot()
+	if not root then return false end
+	local best, bestDistance, bestPart = nil, math.huge, nil
+	for _, object in ipairs(Workspace:GetDescendants()) do
+		if (object:IsA("Model") or object:IsA("BasePart")) and contains(object.Name, keyword) then
+			local part = partOf(object)
+			if part then
+				local d = (root.Position - part.Position).Magnitude
+				if d < bestDistance then
+					best, bestDistance, bestPart = object, d, part
+				end
+			end
+		end
+	end
+	if not bestPart then
+		log("Không thấy gì tên chứa: " .. keyword, true)
+		return false
+	end
+	teleportTo(bestPart.Position + Vector3.new(0, 5, 0))
+	log("Bay tới: " .. best.Name)
+	return true
 end
 
 local function serverHop()
-    local http = game:GetService("HttpService")
-    local ok, res = pcall(function()
-        return game:HttpGet("https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100")
-    end)
-    if not ok then logErr("Khong lay duoc danh sach server"); return end
-    local dec = pcall(function() return http:JSONDecode(res) end)
-    local data = dec and http:JSONDecode(res) or nil
-    if data and data.data then
-        for _, srv in ipairs(data.data) do
-            if srv.playing < srv.maxPlayers and srv.id ~= game.JobId then
-                pcall(function()
-                    game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, srv.id, LP)
-                end)
-                log("Dang chuyen server...")
-                return
-            end
-        end
-    end
-    logErr("Khong tim thay server trong")
+	if not TeleportService then
+		log("Máy này không cho đổi server", true)
+		return
+	end
+	local ok, err = pcall(function()
+		local success, response = pcall(function()
+			return game:HttpGet("https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100")
+		end)
+		if not success or not response then
+			error("Không lấy được danh sách server")
+		end
+		local data = HttpService:JSONDecode(response)
+		local list = data and data.data or {}
+		for _, server in ipairs(list) do
+			if server.id and server.id ~= game.JobId and server.playing < server.maxPlayers then
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, server.id, P)
+				return
+			end
+		end
+		error("Không tìm được server trống")
+	end)
+	if not ok then
+		log("Đổi server lỗi: " .. tostring(err), true)
+	end
 end
 
-local function chatSpam(text, times)
-    times = times or 3
-    task.spawn(function()
-        for i = 1, times do
-            if not S.running then break end
-            pcall(function()
-                local ev = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
-                local say = ev and ev:FindFirstChild("SayMessageRequest")
-                if say then say:FireServer(text, "All") end
-            end)
-            task.wait(1)
-        end
-    end)
+local function rejoin()
+	if not TeleportService then
+		log("Máy này không cho rejoin", true)
+		return
+	end
+	pcall(function()
+		TeleportService:Teleport(game.PlaceId, P)
+	end)
 end
+
+--==========================================================================
+-- 13. NÚT QUÉT GAME
+--==========================================================================
 
 local function scanRemotes()
-    local rs = ReplicatedStorage
-    local names = {}
-    for _, obj in ipairs(rs:GetDescendants()) do
-        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-            table.insert(names, obj.Name)
-        end
-    end
-    log("Remote (" .. #names .. "): " .. table.concat(names, ", "))
+	local remotes = remoteFolder()
+	if not remotes then
+		log("Không thấy folder Remotes", true)
+		return
+	end
+	local names = {}
+	for _, child in ipairs(remotes:GetChildren()) do
+		names[#names + 1] = child.Name
+	end
+	log("Remote (" .. #names .. "): " .. table.concat(names, ", "))
 end
 
-local function scanMobs()
-    local names = {}
-    local seen = {}
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") then
-            if not seen[obj.Name] then
-                seen[obj.Name] = true
-                table.insert(names, obj.Name)
-            end
-        end
-    end
-    table.sort(names)
-    log("Quai/NPC (" .. #names .. "): " .. table.concat(names, ", "))
+local function scanUnits()
+	local list = scanUnitsNow()
+	if #list == 0 then
+		log("Không thấy quái/boss nào (đang ở ngoài vùng farm?)", true)
+		return
+	end
+	local parts = {}
+	for i = 1, math.min(#list, 25) do
+		parts[#parts + 1] = list[i].name
+	end
+	log("Đơn vị (" .. #list .. "): " .. table.concat(parts, " | "))
 end
 
 local function scanNearby()
-    local p = pos()
-    if not p then return end
-    local out = {}
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Model") then
-            local part = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
-            if part then
-                local d = dist(p, part.Position)
-                if d < 150 then table.insert(out, string.format("%s(%dm)", obj.Name, math.floor(d))) end
-            end
-        end
-    end
-    log("Gan day: " .. table.concat(out, ", "))
+	local root = getRoot()
+	if not root then return end
+	local counter = {}
+	for _, object in ipairs(Workspace:GetDescendants()) do
+		local part = nil
+		if object:IsA("Model") then
+			part = partOf(object)
+		elseif object:IsA("BasePart") then
+			part = object
+		end
+		if part then
+			local d = (root.Position - part.Position).Magnitude
+			if d <= 400 then
+				local name = object.Name
+				counter[name] = (counter[name] or 0) + 1
+			end
+		end
+	end
+	local keys = {}
+	for name in pairs(counter) do
+		keys[#keys + 1] = name
+	end
+	table.sort(keys)
+	log("Gần đây (" .. #keys .. " tên): " .. table.concat(keys, ", ", 1, math.min(#keys, 30)))
+end
+
+local function scanLootNow()
+	local found = {}
+	for _, keyword in ipairs({ "chest", "fruit", "egg" }) do
+		local object, d = nearestLoot(keyword, 99999)
+		if object then
+			found[#found + 1] = string.format("%s (%.0f stud)", object.Name, d)
+		end
+	end
+	if #found == 0 then
+		log("Không thấy rương/trái/trứng nào trong map")
+	else
+		log("Đồ rơi: " .. table.concat(found, " | "))
+	end
 end
 
 
---==================== FEATURE REGISTRY ====================
-local function feat(cat, key, label, kind, default, run)
-    table.insert(FEAT, { cat = cat, key = key, label = label, kind = kind, default = default, run = run })
+--==========================================================================
+-- 13.5 MỞ RỘNG: AIMBOT / PARRY / MASTERY / SNIPER
+--==========================================================================
+
+local extra = { kenAt = 0, busoAt = 0, storeAt = 0, aimAt = 0, infoAt = 0 }
+local refreshToggles
+
+local function lookAt(part)
+	local camera = Workspace.CurrentCamera
+	if not camera or not part then return end
+	pcall(function()
+		camera.CFrame = CFrame.new(camera.CFrame.Position, part.Position)
+	end)
 end
 
--- ---------- Farm loop dung chung ----------
-local function farmLoop(key, kind, range)
-    task.spawn(function()
-        while S.running and Toggle[key] do
-            local t, p = nearestTarget(kind, range or S.espRange)
-            if t and p then
-                local r = getRoot()
-                if r and dist(r.Position, p) > 12 then
-                    gotoPoint(p, 8)
-                else
-                    attackOnce()
-                end
-            else
-                task.wait(0.6)
-            end
-            task.wait(S.attackRate)
-        end
-    end)
+local function aimbotTick()
+	local keyword = (S.aimKeyword ~= nil and S.aimKeyword ~= "") and S.aimKeyword or nil
+	local target = nearestUnit(keyword, S.N.AimRange, true)
+	if not target then return end
+	lookAt(target.root)
+	if S.F.AimbotShoot and (now() - extra.aimAt) >= S.N.AttackDelay then
+		extra.aimAt = now()
+		attackOnce()
+	end
 end
 
--- ---------- NHAN VAT ----------
-feat("NHAN VAT", "speed", "Toc do chay", "number", 55, function(v) setSpeed(tonumber(v) or 55) end)
-feat("NHAN VAT", "jump", "Suc nhay", "number", 120, function(v) setJump(tonumber(v) or 120) end)
-feat("NHAN VAT", "noclip", "Xuyen vat the (noclip)", "toggle", false, function(on) setNoclip(on) end)
-feat("NHAN VAT", "bright", "Lam sang map", "toggle", false, function(on) setFullBright(on) end)
-feat("NHAN VAT", "infjump", "Nhay vo han", "toggle", false, function(on)
-    if not on then return end
-    task.spawn(function()
-        while S.running and Toggle["infjump"] do
-            local h = getHum()
-            if h then pcall(function() h.Jump = true end) end
-            task.wait(0.1)
-        end
-    end)
-end)
-feat("NHAN VAT", "flyup", "Bay len 20 stud", "button", nil, function() flyStep(20) end)
-feat("NHAN VAT", "flydown", "Ha xuong 20 stud", "button", nil, function() flyStep(-20) end)
-feat("NHAN VAT", "savepos", "Luu vi tri hien tai", "button", nil, function()
-    Saved.pos = pos(); log("Da luu vi tri")
-end)
-feat("NHAN VAT", "backpos", "Quay ve vi tri da luu", "button", nil, function()
-    if Saved.pos then gotoPoint(Saved.pos, 5) else logErr("Chua luu vi tri") end
-end)
-feat("NHAN VAT", "tpname", "Bay toi theo ten (go ten vao o duoi)", "text", "", function(v)
-    local _, part = findNpc(v)
-    if part then gotoPoint(part.Position, 8) else logErr("Khong thay: " .. tostring(v)) end
-end)
-feat("NHAN VAT", "tpcoord", "Bay toi toa do x,y,z", "text", "", function(v)
-    local x, y, z = string.match(tostring(v), "([%d%.%-]+)[,%s]+([%d%.%-]+)[,%s]+([%d%.%-]+)")
-    if x then gotoPoint(Vector3.new(tonumber(x), tonumber(y), tonumber(z)), 5)
-    else logErr("Sai cu phap, vi du: 100,20,300") end
-end)
-
--- ---------- DI CHUYEN ----------
-feat("DI CHUYEN", "mode_walk", "Che do: DI BO tung chang", "button", nil, function()
-    S.moveMode = "walk"; log("Che do di chuyen: DI BO (khong teleport)")
-end)
-feat("DI CHUYEN", "mode_fly", "Che do: BAY", "button", nil, function()
-    S.moveMode = "fly"; log("Che do di chuyen: BAY")
-end)
-feat("DI CHUYEN", "mode_tp", "Che do: TELEPORT", "button", nil, function()
-    S.moveMode = "tp"; log("Che do di chuyen: TELEPORT")
-end)
-feat("DI CHUYEN", "walkspeed2", "Toc do di bo (studs/s)", "number", 55, function(v)
-    S.walkSpeed = tonumber(v) or 55
-    setSpeed(S.walkSpeed)
-end)
-feat("DI CHUYEN", "unstick", "Tu nhay / go ket khi di bo", "toggle", true, function(on) S.unstick = on end)
-
--- ---------- ESP ----------
-feat("ESP", "esp_enemy", "ESP quai", "toggle", false, nil)
-feat("ESP", "esp_boss", "ESP boss", "toggle", false, nil)
-feat("ESP", "esp_fruit", "ESP trai", "toggle", false, nil)
-feat("ESP", "esp_chest", "ESP ruong", "toggle", false, nil)
-feat("ESP", "esp_egg", "ESP trung", "toggle", false, nil)
-feat("ESP", "esp_seabest", "ESP sinh vat bien", "toggle", false, nil)
-feat("ESP", "esp_player", "ESP nguoi choi", "toggle", false, nil)
-feat("ESP", "esprange", "Tam ESP", "number", 600, function(v) S.espRange = tonumber(v) or 600 end)
-feat("ESP", "espmax", "So muc ESP toi da", "number", 40, function(v) S.espMax = tonumber(v) or 40 end)
-feat("ESP", "espclear", "Xoa ESP + tat het nut ESP", "button", nil, function()
-    for _, k in ipairs({ "esp_enemy", "esp_boss", "esp_fruit", "esp_chest", "esp_egg", "esp_seabest", "esp_player" }) do
-        Toggle[k] = false
-    end
-    clearEsp(); log("Da xoa ESP")
-    if _G.ZAKA_GUI then pcall(_G.ZAKA_GUI.redraw) end
-end)
-
--- ---------- FARM ----------
-feat("FARM", "farm", "Farm quai gan nhat", "toggle", false, function(on)
-    if on then farmLoop("farm", "enemy") end
-end)
-feat("FARM", "farmboss", "Farm boss", "toggle", false, function(on)
-    if on then farmLoop("farmboss", "boss") end
-end)
-feat("FARM", "seabest", "San sinh vat bien", "toggle", false, function(on)
-    if on then farmLoop("seabest", "seabest") end
-end)
-feat("FARM", "chestsniper", "Bay toi ruong", "toggle", false, function(on)
-    if on then farmLoop("chestsniper", "chest") end
-end)
-feat("FARM", "fruitsniper", "Bay toi trai", "toggle", false, function(on)
-    if on then farmLoop("fruitsniper", "fruit") end
-end)
-feat("FARM", "eggsniper", "Bay toi trung", "toggle", false, function(on)
-    if on then farmLoop("eggsniper", "egg") end
-end)
-feat("FARM", "bounty", "San nguoi choi (bounty)", "toggle", false, function(on)
-    if on then farmLoop("bounty", "player") end
-end)
-feat("FARM", "fastatk", "Fast attack", "toggle", false, function(on)
-    if not on then return end
-    task.spawn(function()
-        while S.running and Toggle["fastatk"] do
-            attackOnce(); task.wait(0.05)
-        end
-    end)
-end)
-feat("FARM", "kaura", "Kill aura (danh quanh minh)", "toggle", false, function(on)
-    if not on then return end
-    task.spawn(function()
-        while S.running and Toggle["kaura"] do
-            local list = collectTargets("enemy", pos(), 25)
-            for _, it in ipairs(list) do
-                if it and it.inst then attackOnce() end
-            end
-            task.wait(0.08)
-        end
-    end)
-end)
-feat("FARM", "mastery", "Auto mastery (dung yen danh)", "toggle", false, function(on)
-    if on then farmLoop("mastery", "enemy", 20) end
-end)
-feat("FARM", "elitehunter", "Elite Hunter (nhan quest)", "button", nil, function()
-    local ok, res = invoke("StartQuest", "EliteHunter", 1)
-    log("Elite Hunter: " .. tostring(ok) .. " / " .. tostring(res))
-end)
-feat("FARM", "saber", "Farm Saber Expert", "button", nil, function()
-    local _, p = findNpc("Saber Expert")
-    if p then gotoPoint(p.Position, 10); log("Toi Saber Expert") else logErr("Khong thay Saber Expert") end
-end)
-
--- ---------- QUEST ----------
-feat("QUEST", "queston", "AUTO QUEST (nhan -> farm -> ve tra)", "toggle", false, function(on)
-    if on then startQuestLoop() else stopQuestLoop() end
-end)
-feat("QUEST", "queststatus", "Xem trang thai quest", "button", nil, function()
-    log(string.format("Quest: %s | quest %d/%d | kill %d/%d | mob %s",
-        Quest.state, Quest.idx, #Quest.list, Quest.kills, Quest.amount, tostring(Quest.mobName)))
-end)
-feat("QUEST", "learnid", "Hoc quest ID (nhan quest tay 1 lan)", "button", nil, function()
-    startLearn()
-end)
-feat("QUEST", "showlearned", "Xem ID da hoc", "button", nil, function()
-    if #Quest.learned == 0 then log("Chua hoc duoc ID nao") return end
-    for i, q in ipairs(Quest.learned) do
-        log(string.format("%d. %s (so %s)", i, tostring(q.id), tostring(q.num)))
-    end
-end)
-feat("QUEST", "claimnow", "Tra quest ngay (ve NPC)", "button", nil, function()
-    local nm = Quest.npcName and findNpc(Quest.npcName) or nil
-    if Quest.npcPos then gotoPoint(Quest.npcPos, 9) end
-    local ok, how = claimQuest(nm)
-    log("Tra quest: " .. tostring(ok) .. " (" .. tostring(how) .. ")")
-end)
-feat("QUEST", "tonpc", "Bay toi NPC quest (go ten)", "text", "", function(v)
-    local _, p = findNpc(v)
-    if p then gotoPoint(p.Position, 9) else logErr("Khong thay NPC: " .. tostring(v)) end
-end)
-feat("QUEST", "addquest", "Them quest: id|tenquai|soLuong", "text", "", function(v)
-    local id, mob, amt = string.match(tostring(v), "([^|]+)|([^|]+)|?(%d*)")
-    if id and mob then
-        table.insert(Quest.list, { id = id, npc = mob, mob = mob, amount = tonumber(amt) or 10 })
-        log("Da them quest " .. id)
-    else
-        logErr("Cu phap: BanditQuest1|Bandit|5")
-    end
-end)
-
--- ---------- ROUTE ----------
-feat("ROUTE", "routeadd", "Them diem dang dung", "button", nil, function() routeAddCurrent() end)
-feat("ROUTE", "routeaddname", "Them diem theo ten", "text", "", function(v) routeAddName(v) end)
-feat("ROUTE", "routelist", "Xem danh sach diem", "button", nil, function()
-    if #Route.list == 0 then log("Route rong") return end
-    for i, wp in ipairs(Route.list) do
-        log(string.format("%d. %s (%.0f, %.0f, %.0f)", i, wp.name, wp.pos.X, wp.pos.Y, wp.pos.Z))
-    end
-end)
-feat("ROUTE", "routeclear", "Xoa route", "button", nil, function() routeClear() end)
-feat("ROUTE", "routeon", "CHAY ROUTE (di tung diem)", "toggle", false, function(on)
-    if on then routeStart() else routeStop() end
-end)
-feat("ROUTE", "routeloop", "Lap lai route", "toggle", false, function(on) Route.loop = on end)
-feat("ROUTE", "routewait", "Dung lai moi diem (giay)", "number", 2, function(v) Route.waitAt = tonumber(v) or 2 end)
-
--- ---------- CHIEN DAU ----------
-feat("CHIEN DAU", "aimbot", "Aimbot (khoa camera vao muc tieu)", "toggle", false, function(on)
-    if not on then return end
-    task.spawn(function()
-        local cam = Workspace.CurrentCamera
-        while S.running and Toggle["aimbot"] do
-            local t = nearestTarget("enemy", S.espRange)
-            if t then
-                local head = t:FindFirstChild("Head") or t:FindFirstChild("HumanoidRootPart")
-                if head and cam then
-                    pcall(function()
-                        cam.CFrame = CFrame.new(cam.CFrame.Position, head.Position)
-                    end)
-                end
-            end
-            task.wait(0.05)
-        end
-    end)
-end)
-feat("CHIEN DAU", "aimname", "Chi aim quai ten...", "text", "", function(v)
-    local list = collectTargets("enemy", pos(), S.espRange)
-    for _, it in ipairs(list) do
-        if string.find(string.lower(it.inst.Name), string.lower(v), 1, true) then
-            gotoPoint(it.p, 10); log("Toi " .. it.inst.Name); return
-        end
-    end
-    logErr("Khong thay quai ten " .. tostring(v))
-end)
-feat("CHIEN DAU", "equip", "Trang bi vu khi (ten)", "text", "Sword", function(v)
-    if equipWeapon(v) then log("Da trang bi " .. tostring(v)) else logErr("Khong co " .. tostring(v)) end
-end)
-feat("CHIEN DAU", "ken", "Auto Ken (tu do don)", "toggle", false, function(on)
-    if on then log("Ken: " .. tostring(invoke("Ken"))) end
-end)
-feat("CHIEN DAU", "buso", "Auto Buso (haki vu trang)", "toggle", false, function(on)
-    if on then log("Buso: " .. tostring(invoke("Buso"))) end
-end)
-feat("CHIEN DAU", "skill", "Spam skill (Z X C V)", "toggle", false, function(on)
-    if not on then return end
-    task.spawn(function()
-        while S.running and Toggle["skill"] do
-            for _, k in ipairs({ "z", "x", "c", "v" }) do
-                pcall(function() VirtualUser:KeyPress(k) end)
-                task.wait(0.1)
-            end
-            task.wait(0.2)
-        end
-    end)
-end)
-
--- ---------- TIEN TRINH ----------
-feat("TIEN TRINH", "geppo", "Mua Geppo", "button", nil, function() log("Geppo: " .. tostring(invoke("BuyHaki", "Geppo"))) end)
-feat("TIEN TRINH", "busomua", "Mua Buso", "button", nil, function() log("Buso: " .. tostring(invoke("BuyHaki", "Buso"))) end)
-feat("TIEN TRINH", "soru", "Mua Soru", "button", nil, function() log("Soru: " .. tostring(invoke("BuyHaki", "Soru"))) end)
-feat("TIEN TRINH", "kenmua", "Mua Ken", "button", nil, function() log("Ken: " .. tostring(invoke("BuyHaki", "Ken"))) end)
-feat("TIEN TRINH", "superhuman", "Hoc Superhuman", "button", nil, function() log("SH: " .. tostring(invoke("BlackbeardReward", "Superhuman", "1"))) end)
-feat("TIEN TRINH", "buyfruit", "Mua trai random (Cousin)", "button", nil, function() log("Mua trai: " .. tostring(invoke("Cousin", "Buy"))) end)
-feat("TIEN TRINH", "storefruit", "Cat trai vao kho", "button", nil, function() log("Cat trai: " .. tostring(invoke("StoreFruit", "Store"))) end)
-feat("TIEN TRINH", "equipfruit", "Trang bi trai (ten)", "text", "", function(v)
-    log("Trang bi: " .. tostring(invoke("EquipFruit", v)))
-end)
-feat("TIEN TRINH", "awaken", "Thu thuc tinh trai", "button", nil, function() log("Awaken: " .. tostring(invoke("AwakenFruit"))) end)
-
--- ---------- TELEPORT ----------
-local TP_LIST = {
-    { "Fruit Dealer", "Blox Fruit Dealer" },
-    { "Sword Dealer", "Sword Dealer" },
-    { "Gun Dealer", "Gun Dealer" },
-    { "Haki", "Haki" },
-    { "Blacksmith", "Blacksmith" },
-    { "Cake Prince", "Cake Prince" },
-    { "Dough King", "Dough King" },
-    { "Kitsune", "Kitsune" },
-}
-for _, item in ipairs(TP_LIST) do
-    feat("TELEPORT", "tp_" .. item[1], "Toi " .. item[1], "button", nil, function()
-        local _, p = findNpc(item[2])
-        if p then gotoPoint(p.Position, 8); log("Toi " .. item[1]) else logErr("Khong thay " .. item[1]) end
-    end)
-end
-feat("TELEPORT", "rejoin", "Vao lai server", "button", nil, function()
-    pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, LP) end)
-end)
-feat("TELEPORT", "hop", "Doi server (hop)", "button", nil, function() serverHop() end)
-
--- ---------- TIEN ICH ----------
-feat("TIEN ICH", "chatter", "Spam chat (noi dung)", "text", "hello", function(v)
-    chatSpam(v, 3)
-end)
-feat("TIEN ICH", "scanremote", "Quet ten remote", "button", nil, function() scanRemotes() end)
-feat("TIEN ICH", "scanmob", "Quet ten quai / NPC", "button", nil, function() scanMobs() end)
-feat("TIEN ICH", "scannear", "Quet vat the gan day", "button", nil, function() scanNearby() end)
-feat("TIEN ICH", "clearall", "Tat toan bo tinh nang", "button", nil, function()
-    for k in pairs(Toggle) do Toggle[k] = false end
-    clearEsp()
-    stopQuestLoop()
-    S.running = true
-    log("Da tat het tinh nang")
-    if _G.ZAKA_GUI then pcall(_G.ZAKA_GUI.redraw) end
-end)
-feat("TIEN ICH", "unload", "GO SCRIPT (don sach)", "button", nil, function()
-    S.running = false
-    Toggle = {}
-    clearEsp()
-    noclipOn = false
-    setFullBright(false)
-    local c = getChar()
-    if c then
-        local h = c:FindFirstChildOfClass("Humanoid")
-        if h then h.WalkSpeed = 16; h.JumpPower = 50 end
-        for _, p in ipairs(c:GetDescendants()) do
-            if p:IsA("BasePart") then p.CanCollide = true end
-        end
-    end
-    if _G.ZAKA_GUI and _G.ZAKA_GUI.gui then pcall(function() _G.ZAKA_GUI.gui:Destroy() end) end
-    log("Da go script")
-end)
-
-
---========================= GUI ============================
-local GUI = { gui = nil, body = nil, scroll = nil, rows = {}, status = nil, logPanel = nil }
-_G.ZAKA_GUI = GUI
-
-local function new(class, props, parent)
-    local o = Instance.new(class)
-    for k, v in pairs(props or {}) do
-        pcall(function() o[k] = v end)
-    end
-    if parent then pcall(function() o.Parent = parent end) end
-    return o
+local function kenTick()
+	if now() < S.kenActiveUntil then return end
+	if not nearestUnit(nil, S.N.KenRange) then return end
+	S.kenActiveUntil = now() + 6
+	invoke("Ken")
 end
 
-local function corner(parent, r)
-    new("UICorner", { CornerRadius = UDim.new(0, r or 8) }, parent)
+local function busoTick()
+	if S.busoDone then return end
+	S.busoDone = true
+	invoke("Buso")
 end
 
-local function dragBar(bar, target)
-    local dragging, startPos, startInput
-    bar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            startInput = input.Position
-            startPos = target.Position
-        end
-    end)
-    bar.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - startInput
-            target.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-        end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
+local function masteryTick()
+	if not nearestUnit(nil, S.N.AuraRange) then return end
+	if (now() - farm.attackAt) >= S.N.AttackDelay then
+		farm.attackAt = now()
+		attackOnce()
+	end
 end
 
-local function buildGUI()
-    local parent
-    if gethui then pcall(function() parent = gethui() end) end
-    if not parent then
-        pcall(function() parent = game:GetService("CoreGui") end)
-    end
-    if not parent then parent = LP:WaitForChild("PlayerGui") end
-
-    local sg = new("ScreenGui", {
-        Name = "ZakaHubVI",
-        ResetOnSpawn = false,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-        IgnoreGuiInset = true,
-    }, parent)
-
-    local root = new("Frame", {
-        Name = "Main",
-        Size = UDim2.new(0, 330, 0, 440),
-        Position = UDim2.new(0, 8, 0, 80),
-        BackgroundColor3 = Color3.fromRGB(20, 20, 26),
-        BorderSizePixel = 0,
-        Active = true,
-    }, sg)
-    corner(root, 14)
-
-    local scale = new("UIScale", {}, root)
-    local function fit()
-        local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(400, 800)
-        local s = math.min(1, math.max(0.62, vp.X / 380))
-        scale.Scale = s
-    end
-    fit()
-    pcall(function() Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit) end)
-
-    local header = new("Frame", {
-        Name = "Header",
-        Size = UDim2.new(1, 0, 0, 40),
-        BackgroundColor3 = Color3.fromRGB(30, 30, 40),
-        BorderSizePixel = 0,
-    }, root)
-    corner(header, 14)
-
-    new("TextLabel", {
-        Name = "Title",
-        Size = UDim2.new(1, -90, 1, 0),
-        Position = UDim2.new(0, 12, 0, 0),
-        BackgroundTransparency = 1,
-        Text = "ZakaHub VI  v" .. S.ver,
-        TextColor3 = Color3.fromRGB(235, 235, 245),
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Font = Enum.Font.GothamBold,
-        TextSize = 15,
-    }, header)
-
-    local minBtn = new("TextButton", {
-        Name = "Min",
-        Size = UDim2.new(0, 34, 0, 28),
-        Position = UDim2.new(1, -40, 0, 6),
-        BackgroundColor3 = Color3.fromRGB(60, 60, 75),
-        Text = "ZK",
-        TextColor3 = Color3.fromRGB(255, 255, 255),
-        Font = Enum.Font.GothamBold,
-        TextSize = 12,
-        BorderSizePixel = 0,
-    }, header)
-    corner(minBtn, 8)
-
-    local body = new("Frame", {
-        Name = "Body",
-        Size = UDim2.new(1, 0, 1, -92),
-        Position = UDim2.new(0, 0, 0, 46),
-        BackgroundTransparency = 1,
-    }, root)
-    GUI.body = body
-
-    local search = new("TextBox", {
-        Name = "Search",
-        Size = UDim2.new(1, -16, 0, 30),
-        Position = UDim2.new(0, 8, 0, 0),
-        BackgroundColor3 = Color3.fromRGB(35, 35, 46),
-        PlaceholderText = "Tim tinh nang... (vd: quest, esp, boss)",
-        Text = "",
-        TextColor3 = Color3.fromRGB(235, 235, 245),
-        PlaceholderColor3 = Color3.fromRGB(140, 140, 160),
-        Font = Enum.Font.Gotham,
-        TextSize = 13,
-        ClearTextOnFocus = false,
-        BorderSizePixel = 0,
-    }, body)
-    corner(search, 8)
-
-    local scroll = new("ScrollingFrame", {
-        Name = "List",
-        Size = UDim2.new(1, -16, 1, -76),
-        Position = UDim2.new(0, 8, 0, 36),
-        BackgroundTransparency = 1,
-        ScrollBarThickness = 5,
-        CanvasSize = UDim2.new(0, 0, 0, 0),
-        BorderSizePixel = 0,
-    }, body)
-    GUI.scroll = scroll
-    new("UIListLayout", {
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 4),
-    }, scroll)
-
-    -- dong trang thai duoi cung
-    local status = new("TextLabel", {
-        Name = "Status",
-        Size = UDim2.new(1, -16, 0, 30),
-        Position = UDim2.new(0, 8, 1, -36),
-        BackgroundColor3 = Color3.fromRGB(28, 28, 36),
-        Text = "San sang",
-        TextColor3 = Color3.fromRGB(180, 220, 255),
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Font = Enum.Font.Gotham,
-        TextSize = 12,
-        BorderSizePixel = 0,
-    }, body)
-    corner(status, 8)
-    GUI.status = status
-
-    -- panel log
-    local logPanel = new("ScrollingFrame", {
-        Name = "Log",
-        Size = UDim2.new(1, -16, 0, 150),
-        Position = UDim2.new(0, 8, 1, -192),
-        BackgroundColor3 = Color3.fromRGB(14, 14, 18),
-        BorderSizePixel = 0,
-        Visible = false,
-        ScrollBarThickness = 4,
-        CanvasSize = UDim2.new(0, 0, 0, 0),
-    }, body)
-    corner(logPanel, 8)
-    GUI.logPanel = logPanel
-
-    local logText = new("TextLabel", {
-        Name = "Txt",
-        Size = UDim2.new(1, -10, 1, 0),
-        Position = UDim2.new(0, 5, 0, 0),
-        BackgroundTransparency = 1,
-        Text = "",
-        TextColor3 = Color3.fromRGB(210, 210, 220),
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-        Font = Enum.Font.Code,
-        TextSize = 11,
-        TextWrapped = true,
-    }, logPanel)
-
-    local logBtn = new("TextButton", {
-        Name = "LogBtn",
-        Size = UDim2.new(0, 70, 0, 24),
-        Position = UDim2.new(1, -78, 1, -38),
-        BackgroundColor3 = Color3.fromRGB(45, 45, 58),
-        Text = "LOG",
-        TextColor3 = Color3.fromRGB(220, 220, 230),
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        BorderSizePixel = 0,
-    }, body)
-    corner(logBtn, 7)
-    logBtn.MouseButton1Click:Connect(function()
-        logPanel.Visible = not logPanel.Visible
-    end)
-
-    -- log line: cap nhat
-    function GUI.refreshLog(line, isErr)
-        local keep = {}
-        for _, l in ipairs(S.logLines) do table.insert(keep, l.text) end
-        while #keep > 30 do table.remove(keep, 1) end
-        logText.Text = table.concat(keep, "\n")
-        logPanel.CanvasSize = UDim2.new(0, 0, 0, math.max(0, #keep * 14))
-        status.Text = line
-        status.TextColor3 = isErr and Color3.fromRGB(255, 130, 130) or Color3.fromRGB(180, 220, 255)
-    end
-
-    -- tao hang cho tung tinh nang
-    local order = 0
-    local lastCat = nil
-    for _, f in ipairs(FEAT) do
-        if f.cat ~= lastCat then
-            lastCat = f.cat
-            order = order + 1
-            local cat = new("TextLabel", {
-                Name = "CAT_" .. f.cat,
-                Size = UDim2.new(1, 0, 0, 22),
-                BackgroundTransparency = 1,
-                Text = "— " .. f.cat .. " —",
-                TextColor3 = Color3.fromRGB(120, 200, 255),
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Font = Enum.Font.GothamBold,
-                TextSize = 12,
-                LayoutOrder = order,
-            }, scroll)
-        end
-        order = order + 1
-        local row = new("Frame", {
-            Name = "ROW_" .. tostring(f.key),
-            Size = UDim2.new(1, -4, 0, 34),
-            BackgroundColor3 = Color3.fromRGB(30, 30, 40),
-            BorderSizePixel = 0,
-            LayoutOrder = order,
-        }, scroll)
-        corner(row, 8)
-
-        new("TextLabel", {
-            Name = "Name",
-            Size = UDim2.new(1, -96, 1, 0),
-            Position = UDim2.new(0, 8, 0, 0),
-            BackgroundTransparency = 1,
-            Text = f.label,
-            TextColor3 = Color3.fromRGB(225, 225, 235),
-            TextXAlignment = Enum.TextXAlignment.Left,
-            Font = Enum.Font.Gotham,
-            TextSize = 12,
-            TextWrapped = true,
-        }, row)
-
-        if f.kind == "toggle" then
-            Toggle[f.key] = f.default or false
-            local btn = new("TextButton", {
-                Name = "Btn",
-                Size = UDim2.new(0, 64, 0, 24),
-                Position = UDim2.new(1, -70, 0, 5),
-                BackgroundColor3 = Color3.fromRGB(70, 70, 85),
-                Text = "TAT",
-                TextColor3 = Color3.fromRGB(230, 230, 240),
-                Font = Enum.Font.GothamBold,
-                TextSize = 11,
-                BorderSizePixel = 0,
-            }, row)
-            corner(btn, 7)
-            local function paint()
-                local on = Toggle[f.key]
-                btn.Text = on and "BAT" or "TAT"
-                btn.BackgroundColor3 = on and Color3.fromRGB(40, 170, 110) or Color3.fromRGB(70, 70, 85)
-            end
-            paint()
-            btn.MouseButton1Click:Connect(function()
-                Toggle[f.key] = not Toggle[f.key]
-                paint()
-                if f.run then pcall(f.run, Toggle[f.key]) end
-                log((Toggle[f.key] and "BAT: " or "TAT: ") .. f.label)
-            end)
-            f._paint = paint
-
-        elseif f.kind == "number" or f.kind == "text" then
-            local box = new("TextBox", {
-                Name = "Box",
-                Size = UDim2.new(0, 82, 0, 26),
-                Position = UDim2.new(1, -88, 0, 4),
-                BackgroundColor3 = Color3.fromRGB(45, 45, 58),
-                Text = tostring(f.default or ""),
-                TextColor3 = Color3.fromRGB(240, 240, 250),
-                Font = Enum.Font.Gotham,
-                TextSize = 12,
-                ClearTextOnFocus = false,
-                BorderSizePixel = 0,
-            }, row)
-            corner(box, 7)
-            box.FocusLost:Connect(function()
-                if f.run then pcall(f.run, box.Text) end
-            end)
-
-        else -- button
-            local btn = new("TextButton", {
-                Name = "Btn",
-                Size = UDim2.new(0, 64, 0, 24),
-                Position = UDim2.new(1, -70, 0, 5),
-                BackgroundColor3 = Color3.fromRGB(55, 95, 160),
-                Text = "CHAY",
-                TextColor3 = Color3.fromRGB(255, 255, 255),
-                Font = Enum.Font.GothamBold,
-                TextSize = 11,
-                BorderSizePixel = 0,
-            }, row)
-            corner(btn, 7)
-            btn.MouseButton1Click:Connect(function()
-                if f.run then pcall(f.run, nil) end
-            end)
-        end
-
-        table.insert(GUI.rows, { feat = f, row = row })
-    end
-
-    GUI.redraw = function()
-        for _, item in ipairs(GUI.rows) do
-            if item.feat._paint then pcall(item.feat._paint) end
-        end
-    end
-
-    -- tim kiem
-    search:GetPropertyChangedSignal("Text"):Connect(function()
-        local q = string.lower(search.Text)
-        local lastVisibleCat = nil
-        for _, item in ipairs(GUI.rows) do
-            local show = (q == "" or string.find(string.lower(item.feat.label), q, 1, true) ~= nil)
-            item.row.Visible = show
-        end
-        for _, ch in ipairs(scroll:GetChildren()) do
-            if string.sub(ch.Name, 1, 4) == "CAT_" then ch.Visible = (q == "") end
-        end
-        scroll.CanvasSize = UDim2.new(0, 0, 0, #FEAT * 38 + 40)
-    end)
-
-    scroll.CanvasSize = UDim2.new(0, 0, 0, #FEAT * 38 + 40)
-
-    -- thu nho
-    local mini = false
-    minBtn.MouseButton1Click:Connect(function()
-        mini = not mini
-        body.Visible = not mini
-        root.Size = mini and UDim2.new(0, 180, 0, 40) or UDim2.new(0, 330, 0, 440)
-    end)
-
-    dragBar(header, root)
-
-    GUI.gui = sg
-    log("ZakaHub VI v" .. S.ver .. " san sang. Che do di chuyen: " .. S.moveMode)
-    return sg
+local function sniperTick(keyword)
+	local object, d, part = nearestLoot(keyword, 999999)
+	if not part then return end
+	if d > 8 then
+		teleportTo(part.Position + Vector3.new(0, S.N.Height, 0))
+	end
 end
 
---====================== MAIN LOOP ========================
-local function boot()
-    buildGUI()
-
-    -- ESP + trang thai
-    task.spawn(function()
-        local t = 0
-        while S.running do
-            task.wait(0.25)
-            if not S.running then break end
-            local okE, errE = pcall(espTick)
-            if not okE then logErr(errE) end
-            t = t + 0.25
-            if t >= 1 then
-                t = 0
-                if GUI.status then
-                    local p = pos()
-                    local txt = string.format("[%s] Quest: %s | kill %d/%d | quai: %s",
-                        S.moveMode:upper(), Quest.state, Quest.kills, Quest.amount, tostring(Quest.mobName or "-"))
-                    if p then
-                        txt = txt .. string.format(" | %.0f,%.0f,%.0f", p.X, p.Y, p.Z)
-                    end
-                    GUI.status.Text = txt
-                end
-            end
-        end
-    end)
-
-    -- auto re-apply speed neu can
-    task.spawn(function()
-        while S.running do
-            task.wait(2)
-            if Toggle["noclip"] then pcall(function() setNoclip(true) end) end
-        end
-    end)
+local function autoStoreTick()
+	if (now() - extra.storeAt) < 25 then return end
+	extra.storeAt = now()
+	local backpack = P:FindFirstChild("Backpack") or P:FindFirstChildOfClass("Backpack")
+	if not backpack then return end
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") and (contains(item.Name, "fruit")) then
+			local result = invoke("StoreFruit", item.Name)
+			log("Auto cất " .. item.Name .. " -> " .. tostring(result))
+		end
+	end
 end
 
-pcall(boot)
-log("ZakaHub VI v" .. S.ver .. " da nap. Menu goc trai tren, keo bang thanh tieu de, bam ZK de thu nho.")
+local function cycleBoss()
+	local list = BOSSES[S.quest.sea] or {}
+	if #list == 0 then return end
+	S.bossIndex = ((S.bossIndex or 0) % #list) + 1
+	S.bossName = list[S.bossIndex]
+	log("Boss chọn: " .. S.bossName)
+end
+
+local function eliteHunter()
+	S.quest.sea = 3
+	teleportByKeyword("Elite Hunter")
+	S.bossName = "Elite Pirate"
+	S.F.BossFarm = true
+	refreshToggles()
+	log("Auto Elite Hunter: đã tới NPC Elite Hunter, bật farm Elite Pirate (bấm nhận quest tay nếu game bắt)")
+end
+
+local function saberFarm()
+	S.bossName = "Saber Expert"
+	S.F.BossFarm = true
+	refreshToggles()
+	log("Farm Saber Expert: bật farm boss - Saber rơi ra phải bấm nhặt tay")
+end
+
+local function enableAntiKick()
+	local hookFn = nil
+	local ok, fn = pcall(function() return getgenv and getgenv().hookfunction end)
+	if ok and type(fn) == "function" then hookFn = fn end
+	if not hookFn then
+		local ok2, fn2 = pcall(function() return hookfunction end)
+		if ok2 and type(fn2) == "function" then hookFn = fn2 end
+	end
+	if not hookFn then
+		log("Executor này không có hookfunction - không bật được anti-kick", true)
+		return
+	end
+	local okHook, err = pcall(function()
+		hookFn(P.Kick, function() end)
+	end)
+	if okHook then
+		log("Đã bật anti-kick")
+	else
+		log("Anti-kick lỗi: " .. tostring(err), true)
+	end
+end
+
+local function infoText()
+	local root = getRoot()
+	local coords = "?"
+	if root then
+		coords = string.format("%.0f, %.0f, %.0f", root.Position.X, root.Position.Y, root.Position.Z)
+	end
+	local enemies = 0
+	for _, unit in ipairs(getUnits()) do
+		if not isPlayerCharacter(unit.model) then
+			enemies = enemies + 1
+		end
+	end
+	local minutes = math.floor((now() - S.startedAt) / 60)
+	return string.format("Toạ độ %s  ·  %d quái  ·  %d phút", coords, enemies, minutes)
+end
+
+
+local function stepPvp()
+	local target = nearestUnit(nil, S.N.Range, true)
+	if not target then return end
+	if isPlayerCharacter(target.model) then
+		engage(target)
+	end
+end
+
+local chatState = { at = 0 }
+
+local function chatSpamTick()
+	if S.chatMessage == nil or S.chatMessage == "" then return end
+	if (now() - chatState.at) < 3 then return end
+	chatState.at = now()
+	pcall(function()
+		local events = RS:FindFirstChild("DefaultChatSystemChatEvents")
+		local remote = events and events:FindFirstChild("SayMessageRequest")
+		if remote then
+			remote:FireServer(S.chatMessage, "All")
+		end
+	end)
+end
+
+local function teleportRaid(name)
+	if teleportByKeyword(name) then
+		log("Đã tới " .. name .. " - bấm nhận raid tay 1 lần nếu game bắt")
+	end
+end
+
+-- Route runner (từ v6.1): đi lần lượt các điểm đã lưu
+local function runRoute()
+	if #S.route == 0 then log("Route trống - thêm điểm trước", true) return end
+	task.spawn(function()
+		repeat
+			for i, point in ipairs(S.route) do
+				if not S.F.Route or not S.alive then break end
+				log(string.format("Route %d/%d", i, #S.route))
+				gotoPoint(point, 8)
+				task.wait(1)
+			end
+		until not S.F.RouteLoop or not S.F.Route or not S.alive
+		if S.F.Route then S.F.Route = false refreshToggles() end
+		log("Route xong")
+	end)
+end
+
+--==========================================================================
+-- 14. GIAO DIỆN
+--==========================================================================
+
+local function guiParent()
+	local fn = nil
+	local ok, gethuiFn = pcall(function() return gethui end)
+	if ok and type(gethuiFn) == "function" then fn = gethuiFn end
+	if not fn then
+		local ok2, envGet = pcall(function() return getgenv and getgenv().gethui end)
+		if ok2 and type(envGet) == "function" then fn = envGet end
+	end
+	if fn then
+		local ok3, result = pcall(fn)
+		if ok3 and result then return result end
+	end
+	if CoreGui then return CoreGui end
+	return P:WaitForChild("PlayerGui")
+end
+
+local function create(class, props, parent)
+	local object = Instance.new(class)
+	for key, value in pairs(props or {}) do
+		object[key] = value
+	end
+	object.Parent = parent
+	return object
+end
+
+local function round(frame, radius)
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, radius or 10)
+	corner.Parent = frame
+	return corner
+end
+
+local screen = create("ScreenGui", {
+	Name = "ZakaHubV6",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 9999,
+}, guiParent())
+gui.screen = screen
+
+local root = create("Frame", {
+	Name = "Root",
+	Size = UDim2.new(0, 310, 0, 470),
+	Position = UDim2.new(0, 12, 0, 70),
+	BackgroundColor3 = Color3.fromRGB(18, 18, 24),
+	BorderSizePixel = 0,
+}, screen)
+round(root, 14)
+gui.root = root
+
+local uiScale = create("UIScale", { Scale = 1 }, root)
+
+local titleBar = create("Frame", {
+	Name = "Title",
+	Size = UDim2.new(1, 0, 0, 42),
+	BackgroundColor3 = Color3.fromRGB(28, 28, 38),
+	BorderSizePixel = 0,
+}, root)
+round(titleBar, 14)
+
+create("TextLabel", {
+	Size = UDim2.new(1, -96, 1, 0),
+	Position = UDim2.new(0, 12, 0, 0),
+	BackgroundTransparency = 1,
+	Text = "ZakaHub v6.2",
+	TextColor3 = Color3.fromRGB(240, 240, 255),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Font = Enum.Font.GothamBold,
+	TextSize = 15,
+}, titleBar)
+
+local minimizeButton = create("TextButton", {
+	Size = UDim2.new(0, 30, 0, 30),
+	Position = UDim2.new(1, -70, 0, 6),
+	BackgroundColor3 = Color3.fromRGB(45, 45, 58),
+	Text = "—",
+	TextColor3 = Color3.fromRGB(230, 230, 240),
+	Font = Enum.Font.GothamBold,
+	TextSize = 16,
+	BorderSizePixel = 0,
+}, titleBar)
+round(minimizeButton, 8)
+
+local closeButton = create("TextButton", {
+	Size = UDim2.new(0, 30, 0, 30),
+	Position = UDim2.new(1, -36, 0, 6),
+	BackgroundColor3 = Color3.fromRGB(120, 35, 45),
+	Text = "x",
+	TextColor3 = Color3.fromRGB(255, 235, 235),
+	Font = Enum.Font.GothamBold,
+	TextSize = 16,
+	BorderSizePixel = 0,
+}, titleBar)
+round(closeButton, 8)
+
+local searchBox = create("TextBox", {
+	Size = UDim2.new(1, -16, 0, 28),
+	Position = UDim2.new(0, 8, 0, 48),
+	BackgroundColor3 = Color3.fromRGB(26, 26, 34),
+	PlaceholderText = "tìm tính năng...",
+	Text = "",
+	TextColor3 = Color3.fromRGB(230, 230, 240),
+	PlaceholderColor3 = Color3.fromRGB(120, 120, 140),
+	Font = Enum.Font.Gotham,
+	TextSize = 12,
+	ClearTextOnFocus = false,
+	BorderSizePixel = 0,
+}, root)
+round(searchBox, 8)
+
+local scroll = create("ScrollingFrame", {
+	Name = "Body",
+	Size = UDim2.new(1, -16, 1, -116),
+	Position = UDim2.new(0, 8, 0, 82),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	ScrollBarImageColor3 = Color3.fromRGB(90, 90, 120),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, root)
+
+create("UIListLayout", {
+	Padding = UDim.new(0, 5),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+}, scroll)
+
+local statusBar = create("TextButton", {
+	Name = "Status",
+	Size = UDim2.new(1, -16, 0, 26),
+	Position = UDim2.new(0, 8, 1, -32),
+	BackgroundColor3 = Color3.fromRGB(26, 26, 34),
+	Text = "Nhật ký · 0 lỗi · chạm để xem",
+	TextColor3 = Color3.fromRGB(170, 170, 200),
+	Font = Enum.Font.Gotham,
+	TextSize = 12,
+	BorderSizePixel = 0,
+}, root)
+round(statusBar, 8)
+gui.statusLabel = statusBar
+
+local logPanel = create("ScrollingFrame", {
+	Name = "Log",
+	Size = UDim2.new(1, -16, 0, 160),
+	Position = UDim2.new(0, 8, 1, -198),
+	BackgroundColor3 = Color3.fromRGB(12, 12, 18),
+	BorderSizePixel = 0,
+	Visible = false,
+	ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, root)
+round(logPanel, 10)
+gui.logPanel = logPanel
+
+gui.logText = create("TextLabel", {
+	Size = UDim2.new(1, -12, 0, 0),
+	Position = UDim2.new(0, 6, 0, 6),
+	BackgroundTransparency = 1,
+	Text = "",
+	TextColor3 = Color3.fromRGB(200, 220, 255),
+	Font = Enum.Font.Code,
+	TextSize = 11,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	TextWrapped = true,
+	AutomaticSize = Enum.AutomaticSize.Y,
+}, logPanel)
+
+local reopen = create("TextButton", {
+	Name = "Reopen",
+	Size = UDim2.new(0, 52, 0, 52),
+	Position = UDim2.new(0, 12, 0, 70),
+	BackgroundColor3 = Color3.fromRGB(60, 90, 220),
+	Text = "ZK",
+	TextColor3 = Color3.fromRGB(255, 255, 255),
+	Font = Enum.Font.GothamBold,
+	TextSize = 18,
+	Visible = false,
+	BorderSizePixel = 0,
+}, screen)
+round(reopen, 26)
+
+--==========================================================================
+-- 15. WIDGET
+--==========================================================================
+
+local order = 0
+local function nextOrder()
+	order = order + 1
+	return order
+end
+
+local toggles = {}
+local searchables = {}
+
+refreshToggles = function()
+	for key, button in pairs(toggles) do
+		local label = button:GetAttribute("Label") or ""
+		if S.F[key] then
+			button.Text = label .. "   ·  BẬT"
+			button.BackgroundColor3 = Color3.fromRGB(32, 105, 68)
+			button.TextColor3 = Color3.fromRGB(215, 255, 230)
+		else
+			button.Text = label .. "   ·  TẮT"
+			button.BackgroundColor3 = Color3.fromRGB(36, 36, 48)
+			button.TextColor3 = Color3.fromRGB(200, 200, 215)
+		end
+	end
+end
+S.updateToggles = refreshToggles
+
+local FARM_KEYS = { Farm = true, BossFarm = true, SeaHunt = true, Chest = true, Fruit = true,
+	Egg = true, Drop = true, QuestLoop = true, ChestSnipe = true, FruitSnipe = true, PVP = true, Route = true }
+local function setFlag(key, value)
+	S.F[key] = value and true or false
+	if S.F[key] and FARM_KEYS[key] then
+		for other in pairs(FARM_KEYS) do
+			if other ~= key then S.F[other] = false end
+		end
+		if key ~= "QuestLoop" then farm.questState = "idle" end
+	end
+	if key == "QuestLoop" and not S.F[key] then farm.questState = "idle" end
+	if key == "Route" and S.F[key] then runRoute() end
+	if key == "AutoBuso" and not S.F[key] then S.busoDone = false end
+	if not S.F[key] and (key == "Speed" or key == "Jump") then
+		local hum = getHum()
+		if hum then
+			pcall(function()
+				if key == "Speed" then hum.WalkSpeed = movement.walk end
+				if key == "Jump" then
+					if hum.UseJumpPower then hum.JumpPower = movement.jump else hum.JumpHeight = movement.jump / 6 end
+				end
+			end)
+		end
+	end
+	refreshToggles()
+	local handler = S.onFlagChange and S.onFlagChange[key]
+	if handler then pcall(handler, S.F[key]) end
+end
+
+local function addSection(text)
+	local label = create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 26),
+		BackgroundColor3 = Color3.fromRGB(30, 30, 42),
+		Text = text,
+		TextColor3 = Color3.fromRGB(150, 190, 255),
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		BorderSizePixel = 0,
+		LayoutOrder = nextOrder(),
+	}, scroll)
+	round(label, 8)
+	create("Frame", {
+		Size = UDim2.new(0, 3, 1, -10),
+		Position = UDim2.new(0, 6, 0, 5),
+		BackgroundColor3 = Color3.fromRGB(60, 120, 255),
+		BorderSizePixel = 0,
+	}, label)
+	return label
+end
+
+local function addButton(text, callback)
+	local button = create("TextButton", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = Color3.fromRGB(40, 40, 54),
+		Text = text,
+		TextColor3 = Color3.fromRGB(225, 225, 240),
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		BorderSizePixel = 0,
+		LayoutOrder = nextOrder(),
+	}, scroll)
+	round(button, 8)
+	button.Activated:Connect(function()
+		local ok, err = pcall(callback)
+		if not ok then
+			log("Lỗi nút [" .. text .. "]: " .. tostring(err), true)
+		end
+	end)
+	searchables[#searchables + 1] = { object = button, label = lower(text) }
+	return button
+end
+
+local function addToggle(label, key, onChange)
+	local button = create("TextButton", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = Color3.fromRGB(36, 36, 48),
+		Text = label .. "   ·  TẮT",
+		TextColor3 = Color3.fromRGB(200, 200, 215),
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		TextWrapped = true,
+		BorderSizePixel = 0,
+		LayoutOrder = nextOrder(),
+	}, scroll)
+	round(button, 8)
+	button:SetAttribute("Label", label)
+	toggles[key] = button
+	searchables[#searchables + 1] = { object = button, label = lower(label) }
+	if onChange then
+		S.onFlagChange = S.onFlagChange or {}
+		S.onFlagChange[key] = onChange
+	end
+	button.Activated:Connect(function()
+		setFlag(key, not S.F[key])
+	end)
+	return button
+end
+
+local function addNumber(label, key, minValue, maxValue)
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = Color3.fromRGB(34, 34, 46),
+		BorderSizePixel = 0,
+		LayoutOrder = nextOrder(),
+	}, scroll)
+	round(row, 8)
+
+	create("TextLabel", {
+		Size = UDim2.new(0.62, -6, 1, 0),
+		Position = UDim2.new(0, 8, 0, 0),
+		BackgroundTransparency = 1,
+		Text = label,
+		TextColor3 = Color3.fromRGB(205, 205, 220),
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, row)
+
+	local box = create("TextBox", {
+		Size = UDim2.new(0.34, -8, 0, 22),
+		Position = UDim2.new(0.64, 0, 0, 4),
+		BackgroundColor3 = Color3.fromRGB(20, 20, 28),
+		Text = tostring(S.N[key]),
+		TextColor3 = Color3.fromRGB(240, 240, 255),
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		ClearTextOnFocus = false,
+		BorderSizePixel = 0,
+	}, row)
+	round(box, 6)
+
+	local function commit()
+		local value = tonumber(box.Text)
+		if not value then value = S.N[key] end
+		value = math.clamp(value, minValue, maxValue)
+		S.N[key] = value
+		box.Text = tostring(value)
+	end
+	box.FocusLost:Connect(commit)
+	box.Activated:Connect(commit)
+	searchables[#searchables + 1] = { object = row, label = lower(label) }
+	return row
+end
+
+local function addInput(label, placeholder, callback)
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = Color3.fromRGB(34, 34, 46),
+		BorderSizePixel = 0,
+		LayoutOrder = nextOrder(),
+	}, scroll)
+	round(row, 8)
+
+	local box = create("TextBox", {
+		Size = UDim2.new(0.58, -8, 0, 22),
+		Position = UDim2.new(0, 8, 0, 4),
+		BackgroundColor3 = Color3.fromRGB(20, 20, 28),
+		PlaceholderText = placeholder,
+		Text = "",
+		TextColor3 = Color3.fromRGB(240, 240, 255),
+		PlaceholderColor3 = Color3.fromRGB(120, 120, 140),
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		ClearTextOnFocus = false,
+		BorderSizePixel = 0,
+	}, row)
+	round(box, 6)
+
+	local button = create("TextButton", {
+		Size = UDim2.new(0.40, -8, 0, 22),
+		Position = UDim2.new(0.60, 0, 0, 4),
+		BackgroundColor3 = Color3.fromRGB(60, 90, 220),
+		Text = label,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		BorderSizePixel = 0,
+	}, row)
+	round(button, 6)
+
+	button.Activated:Connect(function()
+		local ok, err = pcall(callback, box.Text)
+		if not ok then
+			log("Lỗi [" .. label .. "]: " .. tostring(err), true)
+		end
+	end)
+	searchables[#searchables + 1] = { object = row, label = lower(label) .. " " .. lower(placeholder) }
+	return box
+end
+
+local function applySearch(text)
+	local keyword = lower(text or "")
+	for _, item in ipairs(searchables) do
+		local visible = (keyword == "") or contains(item.label, keyword)
+		pcall(function() item.object.Visible = visible end)
+	end
+end
+
+searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	applySearch(searchBox.Text)
+end)
+
+--==========================================================================
+-- 16. CÁC NÚT
+--==========================================================================
+
+addSection("1. Nhân vật / di chuyển")
+addToggle("Tốc độ chạy", "Speed")
+addNumber("Tốc độ (16-300)", "Speed", 16, 300)
+addToggle("Sức nhảy", "Jump")
+addNumber("Nhảy (50-500)", "Jump", 50, 500)
+addToggle("Bay (giữ độ cao, joystick để bay)", "Fly")
+addNumber("Tốc độ bay", "FlySpeed", 10, 300)
+addButton("Bay lên 20 stud", function()
+	local root = getRoot()
+	if root then
+		S.flyY = (S.flyY or root.Position.Y) + 20
+		log("Bay lên: " .. string.format("%.0f", S.flyY))
+	end
+end)
+addButton("Bay xuống 20 stud", function()
+	local root = getRoot()
+	if root then
+		S.flyY = (S.flyY or root.Position.Y) - 20
+		log("Bay xuống: " .. string.format("%.0f", S.flyY))
+	end
+end)
+addToggle("Nhảy vô hạn", "InfJump")
+addToggle("Xuyên vật thể (noclip)", "Noclip", applyNoclip)
+addToggle("Làm sáng cảnh (full bright)", "Bright", applyBright)
+addToggle("Chống đứng yên (anti AFK)", "AFK")
+addToggle("Tăng FPS (giảm đồ hoạ)", "FpsBoost", applyFpsBoost)
+addButton("Lưu vị trí hiện tại", function()
+	local root = getRoot()
+	if not root then return log("Chưa có nhân vật", true) end
+	S.saved = root.Position
+	log(string.format("Đã lưu: %.0f, %.0f, %.0f", S.saved.X, S.saved.Y, S.saved.Z))
+end)
+addButton("Quay về vị trí đã lưu", function()
+	if not S.saved then return log("Chưa lưu vị trí nào", true) end
+	teleportTo(S.saved)
+	log("Đã quay về vị trí đã lưu")
+end)
+addInput("Bay tới", "tên đảo / NPC / vật thể", function(text)
+	teleportByKeyword(text)
+end)
+addInput("Tới toạ độ", "x,y,z  (vd: 100,20,-50)", function(text)
+	local x, y, z = string.match(text or "", "([%-%d%.]+)%s*,%s*([%-%d%.]+)%s*,%s*([%-%d%.]+)")
+	if not x then return log("Gõ đúng dạng x,y,z", true) end
+	teleportTo(Vector3.new(tonumber(x), tonumber(y), tonumber(z)))
+	log("Đã bay tới " .. text)
+end)
+
+addSection("2. ESP (nhìn xuyên tường)")
+addToggle("ESP quái", "ESPEnemy")
+addToggle("ESP boss", "ESPBoss")
+addToggle("ESP trái", "ESPFruit")
+addToggle("ESP rương", "ESPChest")
+addToggle("ESP trứng", "ESPEgg")
+addToggle("ESP sinh vật biển", "ESPSea")
+addToggle("ESP người chơi", "ESPPlayer")
+addButton("Xoá ESP + tắt hết nút ESP", function()
+	for _, key in ipairs({ "ESPEnemy", "ESPBoss", "ESPFruit", "ESPChest", "ESPEgg", "ESPSea", "ESPPlayer" }) do
+		S.F[key] = false
+	end
+	refreshToggles()
+	clearEsp()
+	log("Đã xoá ESP")
+end)
+
+addSection("3. Chiến đấu")
+addToggle("Đánh liên tục (auto attack)", "Attack")
+addToggle("Fast attack (giảm hồi chiêu đánh)", "FastAttack")
+addToggle("Đánh mọi thứ quanh mình (kill aura)", "Aura")
+addNumber("Bán kính aura", "AuraRange", 5, 120)
+addToggle("Tự trang bị vũ khí", "AutoEquip")
+addInput("Đặt vũ khí", "từ khoá tên (Sword, Melee...)", function(text)
+	S.weaponKeyword = text
+	log("Vũ khí ưu tiên: " .. (text == "" and "cái nào cũng được" or text))
+end)
+addNumber("Tốc độ đánh (giây)", "AttackDelay", 0.05, 2)
+
+addSection("4. Auto farm")
+addToggle("Farm quái gần nhất", "Farm")
+addToggle("Farm boss", "BossFarm")
+addToggle("Săn sự kiện biển", "SeaHunt")
+addToggle("Tự bay tới rương", "Chest")
+addToggle("Tự bay tới trái", "Fruit")
+addToggle("Tự bay tới trứng", "Egg")
+addToggle("Tự bay tới đồ rơi", "Drop")
+addInput("Đặt boss", "tên boss (vd: Greybeard)", function(text)
+	S.bossName = text
+	log("Boss ưu tiên: " .. (text == "" and "tự dò" or text))
+end)
+addNumber("Tầm quét (stud)", "Range", 50, 3000)
+addNumber("Độ cao khi bay", "Height", 0, 30)
+addButton("Dừng toàn bộ farm", function()
+	for _, key in ipairs({ "Farm", "BossFarm", "SeaHunt", "Chest", "Fruit", "Egg", "Drop", "QuestLoop" }) do
+		S.F[key] = false
+	end
+	farm.questState = "idle"
+	refreshToggles()
+	log("Đã dừng farm")
+end)
+
+addSection("5. Nhiệm vụ (quest)")
+local questLabel = create("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 30),
+	BackgroundColor3 = Color3.fromRGB(30, 30, 42),
+	Text = "",
+	TextColor3 = Color3.fromRGB(220, 230, 255),
+	Font = Enum.Font.GothamBold,
+	TextSize = 11,
+	BorderSizePixel = 0,
+	LayoutOrder = nextOrder(),
+	TextWrapped = true,
+}, scroll)
+round(questLabel, 8)
+
+S.updateQuestLabel = function()
+	local entry = currentQuest()
+	if not entry then
+		questLabel.Text = "Sea " .. S.quest.sea .. " · chưa chọn quest"
+		return
+	end
+	questLabel.Text = string.format("Sea %d · %s (id %s, lv %s)", S.quest.sea, entry.name, tostring(entry.id), tostring(entry.level))
+end
+
+addButton("Đổi Sea (1 → 2 → 3)", function()
+	S.quest.sea = (S.quest.sea % 3) + 1
+	S.quest.index = 1
+	S.quest.entry = questsForSea(S.quest.sea)[1]
+	S.updateQuestLabel()
+	log("Chọn Sea " .. S.quest.sea)
+end)
+addButton("Quest tiếp theo trong Sea", function()
+	local list = questsForSea(S.quest.sea)
+	if #list == 0 then return end
+	S.quest.index = (S.quest.index % #list) + 1
+	S.quest.entry = list[S.quest.index]
+	S.updateQuestLabel()
+	log("Quest: " .. S.quest.entry.name)
+end)
+addButton("Tới NPC quest", function()
+	goToNpc(currentQuest())
+end)
+addButton("Nhận quest ngay", function()
+	startQuest(currentQuest())
+end)
+addButton("Trả quest ngay (claim)", function()
+	claimQuest(currentQuest())
+end)
+addToggle("AUTO FARM LEVEL (nhận → farm → trả → quest kế)", "QuestLoop")
+addNumber("Timeout nhận lại quest (giây)", "QuestFarmTime", 60, 600)
+addButton("HỌC quest ID (bật rồi nhận quest tay 1 lần)", function()
+	installQuestHook()
+end)
+addButton("Danh sách quest đã học", function()
+	if #learnedQuests == 0 then
+		return log("Chưa học được quest nào")
+	end
+	local parts = {}
+	for _, item in ipairs(learnedQuests) do
+		parts[#parts + 1] = string.format("%s (lv %s)", tostring(item.id), tostring(item.level))
+	end
+	log("Đã học (" .. #learnedQuests .. "): " .. table.concat(parts, ", "))
+end)
+
+addSection("6. Mua / nâng cấp")
+addButton("Mua Geppo (nhảy trên không)", function() learnHaki("Geppo") end)
+addButton("Mua Buso (haki vũ trang)", function() learnHaki("Buso") end)
+addButton("Mua Soru (chạy nhanh)", function() learnHaki("Soru") end)
+addButton("Mua Ken (haki quan sát)", function() learnHaki("Ken") end)
+addButton("Học Superhuman", function()
+	local result = invoke("BuySuperhuman")
+	log("Superhuman -> " .. tostring(result))
+end)
+addButton("Mua trái random (100k beli)", buyRandomFruit)
+addButton("Cất trái vào kho", storeFruits)
+addButton("Trang bị trái trong balo", equipFruit)
+addButton("Thử thức tỉnh trái", tryAwaken)
+
+addSection("7. Dịch chuyển nhanh")
+for _, npc in ipairs(NPC_QUICK) do
+	addButton(npc.label, function()
+		teleportByKeyword(npc.keyword)
+	end)
+end
+addButton("Đổi server (hop)", serverHop)
+addButton("Vào lại server (rejoin)", rejoin)
+
+addSection("8. Quét game (để biết tên thật)")
+addButton("Quét danh sách remote", scanRemotes)
+addButton("Quét tên quái / boss", scanUnits)
+addButton("Quét vật thể gần đây (400 stud)", scanNearby)
+addButton("Quét rương / trái / trứng trong map", scanLootNow)
+
+
+addSection("9. Aimbot / parry / mastery")
+addToggle("Aimbot (khoá camera vào mục tiêu)", "Aimbot")
+addToggle("Tự đánh khi aim", "AimbotShoot")
+addNumber("Tầm aim", "AimRange", 10, 600)
+addInput("Đặt mục tiêu aim", "từ khoá tên (để trống = gần nhất)", function(text)
+	S.aimKeyword = text
+	log("Aim vào: " .. (text == "" and "gần nhất" or text))
+end)
+addToggle("Auto Ken (tự đỡ đòn)", "AutoKen")
+addNumber("Tầm Ken", "KenRange", 10, 120)
+addToggle("Auto Buso (haki vũ trang)", "AutoBuso")
+addToggle("Auto Mastery (đứng yên đánh liên tục)", "Mastery")
+addToggle("Chest sniper (bay tới rương xa)", "ChestSnipe")
+addToggle("Fruit sniper (bay tới trái xa)", "FruitSnipe")
+addToggle("Auto cất trái vào kho", "AutoStore")
+addToggle("Chống bị đá (anti-kick)", "AntiKick", function(value)
+	if value then enableAntiKick() end
+end)
+addButton("Đổi boss trong danh sách", cycleBoss)
+addButton("Tự săn người chơi (bounty/PVP)", function()
+	S.F.PVP = not S.F.PVP
+	log("PVP bounty: " .. (S.F.PVP and "BẬT" or "TẮT"))
+end)
+addInput("Spam chat", "câu muốn spam (3 giây/lần)", function(text)
+	S.chatMessage = text
+	log("Chat spam: " .. (text == "" and "tắt" or text))
+end)
+addButton("Tới Cake Prince (raid)", function() teleportRaid("Cake Prince") end)
+addButton("Tới Dough King (raid)", function() teleportRaid("Dough King") end)
+addButton("Tới Kitsune (event)", function() teleportRaid("Kitsune") end)
+
+addButton("Auto Elite Hunter (Sea 3, thử)", eliteHunter)
+addButton("Farm Saber Expert (lấy Saber, thử)", saberFarm)
+
+local infoLabel = create("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 26),
+	BackgroundColor3 = Color3.fromRGB(26, 26, 36),
+	Text = "Toạ độ ...",
+	TextColor3 = Color3.fromRGB(160, 200, 255),
+	Font = Enum.Font.Code,
+	TextSize = 10,
+	BorderSizePixel = 0,
+	LayoutOrder = nextOrder(),
+}, scroll)
+round(infoLabel, 8)
+S.infoLabel = infoLabel
+
+addSection("9.5 Di chuyển / Route")
+addButton("Chế độ di chuyển: TELEPORT", function() S.moveMode = "tp" log("Di chuyển: teleport") end)
+addButton("Chế độ di chuyển: BAY từng chặng", function() S.moveMode = "fly" log("Di chuyển: bay") end)
+addButton("Chế độ di chuyển: ĐI BỘ từng chặng", function() S.moveMode = "walk" log("Di chuyển: đi bộ") end)
+addButton("Route: thêm điểm đang đứng", function()
+	local root = getRoot()
+	if root then S.route[#S.route + 1] = root.Position log("Route: " .. #S.route .. " điểm") end
+end)
+addToggle("Route: chạy các điểm đã lưu", "Route")
+addToggle("Route: lặp lại", "RouteLoop")
+addButton("Route: xoá hết điểm", function() S.route = {} log("Đã xoá route") end)
+
+addSection("10. Hệ thống")
+addButton("Tắt toàn bộ tính năng", function()
+	for key in pairs(S.F) do
+		S.F[key] = false
+	end
+	refreshToggles()
+	clearEsp()
+	applyBright()
+	applyFpsBoost()
+	farm.questState = "idle"
+	if flyBody then pcall(function() flyBody:Destroy() end) flyBody = nil end
+	log("Đã tắt hết và trả lại thuộc tính gốc")
+end)
+addButton("Gỡ script (dọn sạch)", function()
+	if S.cleanup then S.cleanup() end
+end)
+
+S.updateQuestLabel()
+refreshToggles()
+
+--==========================================================================
+-- 17. KÉO MENU / THU NHỎ / CO GIÃN
+--==========================================================================
+
+local dragging, dragStart, dragOrigin = false, nil, nil
+
+titleBar.InputBegan:Connect(function(input)
+	local kind = input and input.UserInputType
+	if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		dragOrigin = root.Position
+	end
+end)
+
+if UserInputService then
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		local kind = input and input.UserInputType
+		if kind == Enum.UserInputType.MouseMovement or kind == Enum.UserInputType.Touch then
+			local delta = input.Position - dragStart
+			root.Position = UDim2.new(
+				dragOrigin.X.Scale,
+				dragOrigin.X.Offset + delta.X,
+				dragOrigin.Y.Scale,
+				dragOrigin.Y.Offset + delta.Y
+			)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		local kind = input and input.UserInputType
+		if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+local function updateScale()
+	local camera = Workspace.CurrentCamera
+	local size = camera and camera.ViewportSize
+	if not size then return end
+	local factor = math.min(size.X / 480, size.Y / 820)
+	factor = math.clamp(factor, 0.62, 1.1)
+	pcall(function() uiScale.Scale = factor end)
+end
+updateScale()
+
+local function minimize()
+	root.Visible = false
+	reopen.Visible = true
+end
+
+local function restore()
+	root.Visible = true
+	reopen.Visible = false
+end
+
+minimizeButton.Activated:Connect(minimize)
+reopen.Activated:Connect(restore)
+
+statusBar.Activated:Connect(function()
+	logPanel.Visible = not logPanel.Visible
+end)
+
+--==========================================================================
+-- 18. VÒNG LẶP CHÍNH
+--==========================================================================
+
+local timers = { esp = 0, scale = 0, fast = 0 }
+local connections = {}
+
+local function track(connection)
+	connections[#connections + 1] = connection
+	return connection
+end
+
+local function fastAttackTick(t)
+	if (t - timers.fast) < 0.1 then return end
+	timers.fast = t
+	stopCameraShake()
+	local module = getCombatModule()
+	if not module then return end
+	pcall(function()
+		local controller = module.activeController
+		if controller then
+			controller.attackCD = 0
+			controller.timeToNextAttack = 0
+			controller.blocking = false
+		end
+	end)
+end
+
+local function auraTick()
+	local target = nearestUnit(nil, S.N.AuraRange)
+	if target then
+		if (now() - farm.attackAt) >= S.N.AttackDelay then
+			farm.attackAt = now()
+			attackOnce()
+		end
+	end
+end
+
+local function onHeartbeat()
+	if not S.alive then return end
+	local t = now()
+
+	local ok, err = pcall(function()
+		applyMovement()
+		applyNoclip()
+		applyFly()
+
+		if S.F.AutoEquip then
+			local character = getChar()
+			if character and not character:FindFirstChildWhichIsA("Tool") then
+				equipWeapon()
+			end
+		end
+
+		if S.F.Attack and (t - farm.attackAt) >= S.N.AttackDelay then
+			farm.attackAt = t
+			attackOnce()
+		end
+
+		if S.F.Aura then auraTick() end
+		if S.F.FastAttack then fastAttackTick(t) end
+
+		if (t - timers.esp) >= 0.45 then
+			timers.esp = t
+			refreshEsp()
+		end
+
+		if S.F.Aimbot then aimbotTick() end
+		if S.F.AutoKen then kenTick() end
+		if S.F.AutoBuso then busoTick() end
+		if S.F.Mastery then masteryTick() end
+		if S.F.ChestSnipe then sniperTick("chest") end
+		if S.F.FruitSnipe then sniperTick("fruit") end
+		if S.F.AutoStore then autoStoreTick() end
+		if S.F.PVP then stepPvp() end
+		if S.chatMessage ~= nil and S.chatMessage ~= "" then chatSpamTick() end
+
+		if (t - extra.infoAt) >= 1 then
+			extra.infoAt = t
+			if S.infoLabel then S.infoLabel.Text = infoText() end
+		end
+
+		stepFarm()
+
+		if (t - timers.scale) >= 3 then
+			timers.scale = t
+			updateScale()
+		end
+	end)
+	if not ok then
+		log("Lỗi vòng lặp: " .. tostring(err), true)
+	end
+end
+
+track(RunService.Heartbeat:Connect(onHeartbeat))
+
+--==========================================================================
+-- 19. DỌN SẠCH
+--==========================================================================
+
+S.cleanup = function()
+	S.alive = false
+	for key in pairs(S.F) do
+		S.F[key] = false
+	end
+	refreshToggles()
+	clearEsp()
+
+	if flyBody then
+		pcall(function() flyBody:Destroy() end)
+		flyBody = nil
+	end
+
+	for part, value in pairs(noclipped) do
+		pcall(function() part.CanCollide = value end)
+	end
+	noclipped = {}
+
+	local hum = getHum()
+	if hum then
+		pcall(function()
+			hum.WalkSpeed = movement.walk
+			if hum.UseJumpPower then
+				hum.JumpPower = movement.jump
+			else
+				hum.JumpHeight = movement.jump / 6
+			end
+		end)
+	end
+
+	if original.Lighting then
+		pcall(function()
+			Lighting.Brightness = original.Lighting.Brightness
+			Lighting.ClockTime = original.Lighting.ClockTime
+			Lighting.FogEnd = original.Lighting.FogEnd
+			Lighting.Ambient = original.Lighting.Ambient
+			Lighting.OutdoorAmbient = original.Lighting.OutdoorAmbient
+			Lighting.GlobalShadows = original.Lighting.GlobalShadows
+		end)
+	end
+
+	for _, connection in ipairs(earlyConnections) do
+		pcall(function() connection:Disconnect() end)
+	end
+	earlyConnections = {}
+	for _, connection in ipairs(connections) do
+		pcall(function() connection:Disconnect() end)
+	end
+	connections = {}
+
+	pcall(function() screen:Destroy() end)
+end
+
+closeButton.Activated:Connect(function()
+	log("Đang gỡ script...")
+	S.cleanup()
+end)
+
+--==========================================================================
+-- 20. KHỞI ĐỘNG
+--==========================================================================
+
+pcall(function() getgenv().ZakaHubCleanup = S.cleanup end)
+log("ZakaHub v6.2 đã chạy - vào đúng game rồi mới bật tính năng")
+if not commF() then
+	log("Chưa thấy CommF_ → script chưa nhận được remote của game (vào trong game trước)", true)
+else
+	log("Đã thấy CommF_ - đúng game rồi")
+end
+notify("ZakaHub v6.2 đã chạy")
